@@ -1,11 +1,14 @@
 import asyncio
 import logging
+import json
+import os
 from pathlib import Path
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
 from .agent import FileAgent, make_llm
-from .config import ROOT, Settings
-from .storage import Workspace, MAX_INPUT, EXTENSIONS
+from .config import Settings
+from .postgres import PostgresWorkspace
+from .storage import MAX_INPUT, EXTENSIONS
 from .tracing import PrivateTrace
 
 
@@ -15,7 +18,7 @@ def is_owner(update, user_id):
 
 
 def build_app(settings):
-    ws = Workspace(ROOT / 'storage' / 'private')
+    ws = PostgresWorkspace(os.environ.get('DATABASE_URL') or 'dbname=fileai', settings.user_id)
     ws.cleanup()
     agent = FileAgent(ws, make_llm(settings))
     trace = PrivateTrace(settings.tracing)
@@ -26,7 +29,7 @@ def build_app(settings):
             return
         await update.message.reply_text(
             'FileAI ready. Upload a file, then describe the task. /files lists file IDs; '
-            '/reset deletes local files and memory. Files expire after 24h (checked on requests/startup). '
+            '/reset deletes stored files and memory. Files expire after 24h (checked on requests/startup). '
             'Chat and requested summaries go to OpenRouter. Media processing is local; '
             'YouTube requires internet. /authorize confirms you own or have permission '
             'to download/edit the content for your next request. /revoke cancels it.')
@@ -45,13 +48,15 @@ def build_app(settings):
         if is_owner(update, settings.user_id):
             ws.reset()
             agent.history.clear()
-            await update.message.reply_text('Local files and conversation memory deleted. Telegram messages and remote provider records are not deleted.')
+            await update.message.reply_text('Stored files and conversation memory deleted. Telegram messages and remote provider records are not deleted.')
 
     async def files(update, context):
         if is_owner(update, settings.user_id):
             ws.cleanup()
-            names = [p.name for p in ws.root.iterdir() if p.is_file() and not p.is_symlink()]
-            await update.message.reply_text('\n'.join(names[-60:]) or 'No files.')
+            rows = ws.recent()
+            lines = [f'{file_id}  {name[:28]}' for file_id, name in rows]
+            for offset in range(0, len(lines) or 1, 30):
+                await update.message.reply_text('\n'.join(lines[offset:offset+30]) or 'No files.')
 
     async def handle(update, context):
         if not is_owner(update, settings.user_id):
@@ -78,10 +83,12 @@ def build_app(settings):
                 await remote.download_to_drive(path)
                 if path.stat().st_size > MAX_INPUT:
                     raise ValueError('Oversized upload')
+                ws.store(path, getattr(media, 'file_name', None) or path.name, message.message_id)
             except Exception:
                 path.unlink(missing_ok=True)
                 await message.reply_text('Upload failed. Try a smaller file.')
                 return
+            path.unlink(missing_ok=True)
             await message.reply_text(f'Uploaded file ID: {path.name}')
             if not text:
                 agent.history.add_user_message(f'Uploaded file ID: {path.name}')
@@ -92,18 +99,27 @@ def build_app(settings):
             return
         try:
             await message.reply_text('Processing…')
+            reply = getattr(message, 'reply_to_message', None)
+            reply_has_file = reply and any(getattr(reply, kind, None) for kind in
+                                           ('document', 'audio', 'voice', 'photo', 'video'))
+            rows = ws.recent(reply.message_id if reply_has_file and not media else None)
+            if reply_has_file and not media and not rows:
+                await message.reply_text('This file is unavailable. Please upload it again.')
+                return
             def process():
                 with trace.request():
-                    return agent.invoke(text)
+                    return agent.invoke(text, file_context=json.dumps(rows, ensure_ascii=False))
             answer = await asyncio.to_thread(process)
             for offset in range(0, min(len(answer), 24000), 3500):
                 await message.reply_text(answer[offset:offset+3500])
             for file_id in dict.fromkeys(ws.deliveries):
                 with ws.get(file_id).open('rb') as stream:
-                    await message.reply_document(stream, filename=file_id, read_timeout=120, write_timeout=120)
+                    sent = await message.reply_document(stream, filename=file_id, read_timeout=120, write_timeout=120)
+                ws.link_delivery(file_id, sent.message_id)
         except Exception:
             await message.reply_text('Request failed. Check model availability, dependencies and file format. No private error details were logged.')
         finally:
+            ws.clear_cache()
             ws.rights = False
             ws.deliveries.clear()
 

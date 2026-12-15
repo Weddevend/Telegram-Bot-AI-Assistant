@@ -184,7 +184,10 @@ def test_limits(ws, tools, monkeypatch):
 def test_bot_denies_unauthorized_without_network(tmp_path, monkeypatch):
     import asyncio
     import fileai.bot as bot
-    monkeypatch.setattr(bot, 'ROOT', tmp_path)
+    from unittest.mock import MagicMock
+    database = MagicMock()
+    database.allocate.side_effect = Workspace(tmp_path).allocate
+    monkeypatch.setattr(bot, 'PostgresWorkspace', lambda dsn, owner: database)
     monkeypatch.setattr(bot, 'make_llm', lambda settings: ToolModel(responses=[AIMessage(content='ok')]))
     app = bot.build_app(SimpleNamespace(token='123:local-test',user_id=42,tracing=False))
     update = SimpleNamespace(effective_user=SimpleNamespace(id=99), effective_chat=SimpleNamespace(type='private'), message=None)
@@ -197,7 +200,10 @@ def test_captionless_upload_enters_memory(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
     from langchain_core.chat_history import InMemoryChatMessageHistory
     import fileai.bot as bot
-    monkeypatch.setattr(bot, 'ROOT', tmp_path)
+    from unittest.mock import MagicMock
+    database = MagicMock()
+    database.allocate.side_effect = Workspace(tmp_path).allocate
+    monkeypatch.setattr(bot, 'PostgresWorkspace', lambda dsn, owner: database)
     monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
     agent = SimpleNamespace(history=InMemoryChatMessageHistory())
     monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm: agent)
@@ -206,9 +212,10 @@ def test_captionless_upload_enters_memory(tmp_path, monkeypatch):
         path.write_text('test')
     remote=SimpleNamespace(download_to_drive=download)
     media=SimpleNamespace(file_name='notes.txt', file_size=4, get_file=AsyncMock(return_value=remote))
-    message=SimpleNamespace(text=None,caption=None,document=media,video=None,audio=None,voice=None,photo=None,reply_text=AsyncMock())
+    message=SimpleNamespace(message_id=11,text=None,caption=None,document=media,video=None,audio=None,voice=None,photo=None,reply_text=AsyncMock())
     update=SimpleNamespace(effective_user=SimpleNamespace(id=42),effective_chat=SimpleNamespace(type='private'),message=message)
     asyncio.run(app.handlers[0][-1].callback(update,None))
+    assert database.store.call_args.args[1:] == ("notes.txt", 11)
     assert len(agent.history.messages)==2
     assert 'Uploaded file ID:' in agent.history.messages[0].content
 
@@ -220,3 +227,26 @@ def test_external_docx_relationship_rejected(ws, tools):
         archive.writestr('word/document.xml','<document/>')
         archive.writestr('word/_rels/document.xml.rels', "<Relationships><Relationship TargetMode = 'External' Target='https://example.org'/></Relationships>")
     assert not invoke(tools,'docx_to_pdf',file_id=p.name)['ok']
+
+
+def test_followup_passes_replied_file_to_agent(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    import fileai.bot as bot
+
+    database = MagicMock()
+    database.recent.return_value = [('a' * 32 + '.pdf', 'lecture.pdf')]
+    agent = MagicMock()
+    agent.invoke.return_value = 'ok'
+    monkeypatch.setattr(bot, 'PostgresWorkspace', lambda dsn, owner: database)
+    monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
+    monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm: agent)
+    app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False))
+    message = SimpleNamespace(text='переделай файл', document=None, video=None, audio=None,
+                              voice=None, photo=None, reply_text=AsyncMock(),
+                              reply_to_message=SimpleNamespace(message_id=55, document=True))
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=42),
+                             effective_chat=SimpleNamespace(type='private'), message=message)
+    asyncio.run(app.handlers[0][-1].callback(update, None))
+    database.recent.assert_called_once_with(55)
+    assert json.loads(agent.invoke.call_args.kwargs['file_context'])[0][1] == 'lecture.pdf'

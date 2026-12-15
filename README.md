@@ -27,7 +27,9 @@ FileAI turns natural-language requests into local document and media operations.
 Use Python **3.12** (3.11 is also a reasonable choice). Avoid Python 3.14 for this ML dependency stack. Install Homebrew from its official site if it is not already installed, then:
 
 ```bash
-brew install python@3.12 ffmpeg deno
+brew install python@3.12 ffmpeg deno postgresql@16
+brew services start postgresql@16
+"$(brew --prefix postgresql@16)/bin/createdb" fileai
 brew install --cask libreoffice
 cd "/absolute/path/to/FileAI"
 python3.12 -m venv .venv
@@ -166,7 +168,7 @@ Verified real OpenRouter traces from development are linked in `VERIFICATION.md`
 ## Limits and privacy
 
 - Standard Telegram Bot API downloads are limited to 20 MB; outgoing files are capped conservatively at 49 MB. Large local videos are unsuitable for this bot.
-- Files stay in ignored `storage/private/`. Files older than 24 hours are removed on startup and subsequent requests; nothing runs a cleanup timer while the app is stopped. `/reset` deletes them immediately. Storage quota is 500 MB, checked before and after operations; it is not a hard OS disk quota.
+- The Telegram bot stores uploads, generated files and their names in PostgreSQL as bytea. Set DATABASE_URL in .env (default: dbname=fileai). Media tools use temporary local copies. Reply to a Telegram attachment to target it, or refer to the most recent upload/result. Files older than 24 hours are removed on startup and subsequent requests; nothing runs a cleanup timer while the app is stopped. `/reset` deletes them immediately. Storage quota is 500 MB, checked before and after operations; it is not a hard OS disk quota.
 - Supported extensions are allowlisted; parsers validate actual content. Random IDs prevent using arbitrary paths or exposing upload names. Symlinks and traversal are rejected. Commands use argument lists without a shell. File parsers are not a security sandbox; process only trusted uploads and keep dependencies updated.
 - YouTube URLs are canonicalized to individual HTTPS YouTube videos. No playlists, arbitrary sites, cookies, DRM bypass or login bypass. Downloads are limited to 30 minutes and about 45 MB; videos may have no compatible format or subtitles. Use only downloads allowed by the rights holder and applicable service terms.
 - Compression is lossy and may increase small/already-optimized files. Review results. Watermark removal is approximate inpainting of a fixed rectangle, not recovery of the hidden original; moving marks are not tracked.

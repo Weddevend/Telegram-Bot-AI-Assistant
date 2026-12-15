@@ -15,3 +15,4 @@ rembg[cpu]>=2.0.67,<3
 openai-whisper>=20250625
 yt-dlp[default]>=2025.11.12
 pytest>=8,<10
+psycopg[binary]>=3.2,<4
