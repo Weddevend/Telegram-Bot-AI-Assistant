@@ -10,7 +10,7 @@ class Settings:
     token: str
     api_key: str
     model: str
-    user_id: int
+    user_id: int | None
     tracing: bool
 
     @classmethod
@@ -22,10 +22,10 @@ class Settings:
         os.environ['LANGCHAIN_TRACING_V2'] = 'false'
         os.environ['LANGSMITH_HIDE_INPUTS'] = 'true'
         os.environ['LANGSMITH_HIDE_OUTPUTS'] = 'true'
-        uid = os.getenv('ALLOWED_TELEGRAM_USER_ID', '')
-        if not uid.isdigit() or int(uid) <= 0:
-            raise ValueError('Set ALLOWED_TELEGRAM_USER_ID to your positive numeric Telegram user ID.')
+        uid = os.getenv('ALLOWED_TELEGRAM_USER_ID', '').strip()
+        if uid and (not uid.isascii() or not uid.isdigit() or not 0 < int(uid) < 2**63):
+            raise ValueError('ALLOWED_TELEGRAM_USER_ID must be blank or a positive numeric Telegram ID.')
         values = [os.getenv(k, '').strip() for k in ('TELEGRAM_BOT_TOKEN', 'OPENROUTER_API_KEY', 'MODEL_NAME')]
         if not all(values):
             raise ValueError('Set TELEGRAM_BOT_TOKEN, OPENROUTER_API_KEY and MODEL_NAME in .env.')
-        return cls(*values, int(uid), tracing)
+        return cls(*values, int(uid) if uid else None, tracing)

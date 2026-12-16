@@ -2,45 +2,59 @@ import asyncio
 import logging
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
 from .agent import FileAgent, make_llm
 from .config import Settings
-from .postgres import PostgresWorkspace
+from .postgres import PostgresWorkspace, UserDatabases
 from .storage import MAX_INPUT, EXTENSIONS
 from .tracing import PrivateTrace
 
 
 def is_owner(update, user_id):
-    return bool(update.effective_user and update.effective_user.id == user_id
-                and update.effective_chat and update.effective_chat.type == 'private')
+    sender = update.effective_user
+    chat = update.effective_chat
+    return bool(sender and sender.id > 0 and chat and chat.type == 'private'
+                and (user_id is None or sender.id == user_id))
 
 
 def build_app(settings):
-    ws = PostgresWorkspace(os.environ.get('DATABASE_URL') or 'dbname=fileai', settings.user_id)
-    ws.cleanup()
-    agent = FileAgent(ws, make_llm(settings))
+    databases = UserDatabases(os.environ.get('DATABASE_URL') or 'dbname=fileai')
+    llm = make_llm(settings)
     trace = PrivateTrace(settings.tracing)
-    app = Application.builder().token(settings.token).concurrent_updates(False).build()
+
+    async def initialize(application):
+        await asyncio.to_thread(databases.initialize)
+
+    app = (Application.builder().token(settings.token).concurrent_updates(False)
+           .post_init(initialize).build())
+
+    @lru_cache(maxsize=64)
+    def session(sender_id):
+        ws = PostgresWorkspace(databases, sender_id)
+        return ws, FileAgent(ws, llm)
 
     async def start(update, context):
         if not is_owner(update, settings.user_id):
             return
         await update.message.reply_text(
             'FileAI ready. Upload a file, then describe the task. /files lists file IDs; '
-            '/reset deletes stored files and memory. Files expire after 24h (checked on requests/startup). '
+            '/reset deletes your files and memory. Files expire after 24h (checked on requests/startup). '
             'Chat and requested summaries go to OpenRouter. Media processing is local; '
             'YouTube requires internet.')
 
     async def reset(update, context):
         if is_owner(update, settings.user_id):
+            ws, agent = session(update.effective_user.id)
             ws.reset()
             agent.history.clear()
-            await update.message.reply_text('Stored files and conversation memory deleted. Telegram messages and remote provider records are not deleted.')
+            await update.message.reply_text('Your stored files and conversation memory were deleted. Telegram messages and remote provider records are not deleted.')
 
     async def files(update, context):
         if is_owner(update, settings.user_id):
+            ws, _ = session(update.effective_user.id)
             ws.cleanup()
             rows = ws.recent()
             lines = [f'{file_id}  {name[:28]}' for file_id, name in rows]
@@ -53,6 +67,7 @@ def build_app(settings):
         message = update.message
         if not message:
             return
+        ws, agent = session(update.effective_user.id)
         ws.cleanup()
         ws.deliveries.clear()
         text = (message.text or message.caption or '')[:12000]
@@ -80,6 +95,7 @@ def build_app(settings):
             path.unlink(missing_ok=True)
             await message.reply_text(f'Uploaded file ID: {path.name}')
             if not text:
+                agent.history.messages = agent.history.messages[-10:]
                 agent.history.add_user_message(f'Uploaded file ID: {path.name}')
                 agent.history.add_ai_message('File received. Awaiting an operation.')
                 return

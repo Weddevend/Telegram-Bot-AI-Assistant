@@ -48,7 +48,7 @@ class FileAgent:
             output_messages_key='output')
 
     def invoke(self, text, file_context='[]'):
-        # One private owner/session. Retain at most six complete exchanges.
+        # Each sender has a separate agent. Retain at most six complete exchanges.
         self.history.messages = self.history.messages[-12:]
         for message in self.history.messages:
             if isinstance(message.content, str):

@@ -258,3 +258,34 @@ def test_watermark_direct_request(ws):
     assert len(ws.deliveries) == 1
     edited = cv2.imread(str(ws.get(ws.deliveries[0])))
     assert edited[60:150].max() < 125
+
+
+@pytest.mark.parametrize('raw, expected', [(None, None), ('', None), ('  ', None), (' 42 ', 42)])
+def test_optional_telegram_id(monkeypatch, raw, expected):
+    from fileai.config import Settings
+    monkeypatch.setattr('fileai.config.load_dotenv', lambda path: None)
+    for name in ('TELEGRAM_BOT_TOKEN', 'OPENROUTER_API_KEY', 'MODEL_NAME'):
+        monkeypatch.setenv(name, 'test')
+    if raw is None:
+        monkeypatch.delenv('ALLOWED_TELEGRAM_USER_ID', raising=False)
+    else:
+        monkeypatch.setenv('ALLOWED_TELEGRAM_USER_ID', raw)
+    assert Settings.load().user_id == expected
+
+
+@pytest.mark.parametrize('raw', ['0', '-2', 'abc', '42,43', str(2**63)])
+def test_invalid_telegram_id_never_opens_access(monkeypatch, raw):
+    from fileai.config import Settings
+    monkeypatch.setenv('ALLOWED_TELEGRAM_USER_ID', raw)
+    with pytest.raises(ValueError, match='ALLOWED_TELEGRAM_USER_ID'):
+        Settings.load()
+
+
+def test_public_access_only_in_private_chats():
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=123), effective_chat=SimpleNamespace(type='private'))
+    assert is_owner(update, None)
+    update.effective_chat.type = 'supergroup'
+    assert not is_owner(update, None)
+    update.effective_chat.type = 'private'
+    update.effective_user = None
+    assert not is_owner(update, None)

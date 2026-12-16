@@ -1,6 +1,6 @@
 # FileAI — private Telegram file assistant
 
-FileAI turns natural-language requests into local document and media operations. It can also chat and summarize through OpenRouter. A LangChain classic tool-calling agent selects among 15 typed tools, chains their results, and remembers follow-up questions. This project is intended for a single trusted owner on a personal computer.
+FileAI turns natural-language requests into local document and media operations. It can also chat and summarize through OpenRouter. A LangChain classic tool-calling agent selects among 15 typed tools, chains their results, and remembers follow-up questions. The bot supports one allowed Telegram user or all users in private chats.
 
 ## Features
 
@@ -54,7 +54,8 @@ Set these locally, never in source code:
 - `OPENROUTER_API_KEY`: your OpenRouter key.
 - `TELEGRAM_BOT_TOKEN`: the token issued by BotFather.
 - `LANGSMITH_API_KEY`: optional key for tracing.
-- `ALLOWED_TELEGRAM_USER_ID`: your positive numeric Telegram user ID, not your username, bot ID or phone number. Obtain it from a trusted Telegram ID lookup or an existing authenticated Telegram client. Keep it local. The bot intentionally refuses startup without this value and ignores group chats and other users.
+- Set `ALLOWED_TELEGRAM_USER_ID` to a positive numeric Telegram ID for single-user access. Leave it blank or omit it for public access in private chats. Restart the bot after changing it. Invalid values stop startup. Group chats are ignored.
+- `DATABASE_URL` points to the main PostgreSQL database. The database role needs `CREATEDB` to provision new users.
 - `MODEL_NAME`: a current OpenRouter model with `tools` support. Do not assume the model named in an earlier chat exists or is still free.
 - `LANGSMITH_TRACING=true` to enable privacy-preserving operational traces. Default is false, so development/testing does not upload anything accidentally.
 - `WHISPER_MODEL=base` (optional; allowed: tiny/base/small).
@@ -76,7 +77,7 @@ Only one polling process should use a bot token at a time. Stop with Ctrl-C. A p
 2. Upload a document, image, video or audio. The bot returns a random file ID. Photos sent as Telegram photos are already compressed; send as a document to preserve original quality.
 3. Send a task, optionally as the upload caption. For multiple photos, upload each first and include their IDs in the desired order.
 4. Generated files are sent automatically. Follow-ups can refer to previous file IDs; `/files` lists available files.
-5. `/reset` deletes stored files and in-memory chat history. It does not delete messages from Telegram or provider records.
+5. `/reset` deletes only the sender’s stored files and in-memory chat history. It does not delete messages from Telegram or provider records.
 
 Send a photo or video with the caption `удали водяной знак`, or reply to an existing attachment.
 The bot processes this request locally and sends a separate result. To retry on the original,
@@ -88,7 +89,7 @@ reply to its message. A failed detection leaves the original available.
 
 - `fileai/config.py`: local configuration and fail-closed access control setup.
 - `fileai/storage.py` manages temporary files, file IDs, size limits and command timeouts.
-- `fileai/postgres.py` persists the owner's uploads, results and Telegram message references.
+- `fileai/postgres.py` stores each sender’s uploads, results and message references in their PostgreSQL database.
 - `fileai/watermarks.py` locates text, estimates opacity and builds masks for photo and video processing.
 - `fileai/tools.py`: 15 typed LangChain tools with docstrings and safe error envelopes. The `safe` decorator applies `@tool` to a signature-preserving error wrapper.
 - `fileai/agent.py`: classic agent/executor, scratchpad, tool results and `RunnableWithMessageHistory`.
@@ -99,7 +100,9 @@ reply to its message. A failed detection leaves the original available.
 
 The LLM chooses tools using their names, descriptions and JSON schemas. Application code validates arguments, enforces permissions and restricts paths regardless of what the model asks. A failed tool returns `{"ok": false, "error": "..."}`; success returns `{"ok": true, "result": ...}`. oEmbed JSON is parsed and reduced to selected fields, not passed through as HTML.
 
-Memory is one in-memory private session. It retains six prior exchanges, with bounded message lengths. It is reset on restart or `/reset`. File IDs in previous exchanges enable follow-up operations. Tool scratchpads are per request; full file content is not placed in conversation memory. `/files` provides recovery if an old ID has fallen out of memory.
+The main database holds the `fileai_user_databases` registry. The existing owner keeps the original `fileai_files` table. New senders get a separate `fileai_user_<uuid>` database on first file storage. Only the authenticated Telegram sender ID selects a database. A reset clears the sender’s files and retains the database for reuse.
+
+Each sender has a separate temporary directory, output queue and chat history. The bot keeps up to six prior exchanges for the 64 most recently active sessions. Restart or eviction clears chat memory. Stored files remain accessible through `/files` and replies until expiry. Requests are processed sequentially. The host’s disk and the bot’s API quota are shared.
 
 Summarization is a separate LCEL chain with a prompt, the same OpenRouter model and a string parser. Text is split into 10,000-character chunks and reduced to a final summary. The overall input limit is 80,000 characters; this is character-based, not an exact token budget. Smaller-context models may require smaller inputs. Summaries can contain mistakes and should be reviewed.
 
@@ -167,7 +170,7 @@ Verified real OpenRouter traces from development are linked in `VERIFICATION.md`
 ## Limits and privacy
 
 - Standard Telegram Bot API downloads are limited to 20 MB; outgoing files are capped conservatively at 49 MB. Large local videos are unsuitable for this bot.
-- The Telegram bot stores uploads, generated files and their names in PostgreSQL as bytea. Set DATABASE_URL in .env (default: dbname=fileai). Media tools use temporary local copies. Reply to a Telegram attachment to target it, or refer to the most recent upload/result. Files older than 24 hours are removed on startup and subsequent requests; nothing runs a cleanup timer while the app is stopped. `/reset` deletes them immediately. Storage quota is 500 MB, checked before and after operations; it is not a hard OS disk quota.
+- The Telegram bot stores uploads, generated files and their names in PostgreSQL as bytea. Set DATABASE_URL in .env (default: dbname=fileai). Media tools use temporary local copies. Reply to a Telegram attachment to target it, or refer to the most recent upload/result. Files older than 24 hours are removed on startup and subsequent requests; nothing runs a cleanup timer while the app is stopped. `/reset` deletes them immediately. Storage quota is 500 MB per user, checked before and after operations; it is not a hard OS disk quota.
 - Supported extensions are allowlisted; parsers validate actual content. Random IDs prevent using arbitrary paths or exposing upload names. Symlinks and traversal are rejected. Commands use argument lists without a shell. File parsers are not a security sandbox; process only trusted uploads and keep dependencies updated.
 - YouTube URLs are canonicalized to individual HTTPS YouTube videos. No playlists, arbitrary sites, cookies, DRM bypass or login bypass. Downloads are limited to 30 minutes and about 45 MB; videos may have no compatible format or subtitles. Use only downloads allowed by the rights holder and applicable service terms.
 - Compression is lossy and may increase small/already-optimized files. Review results. Watermark detection looks for aligned text. Natural lettering can be mistaken for a mark. Moving overlays and graphic logos may be missed. Some traces may remain on complex textures.
