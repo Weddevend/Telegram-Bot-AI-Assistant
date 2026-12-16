@@ -31,18 +31,7 @@ def build_app(settings):
             'FileAI ready. Upload a file, then describe the task. /files lists file IDs; '
             '/reset deletes stored files and memory. Files expire after 24h (checked on requests/startup). '
             'Chat and requested summaries go to OpenRouter. Media processing is local; '
-            'YouTube requires internet. /authorize confirms you own or have permission '
-            'to download/edit the content for your next request. /revoke cancels it.')
-
-    async def authorize(update, context):
-        if is_owner(update, settings.user_id):
-            ws.rights = True
-            await update.message.reply_text('You confirmed ownership or permission for your next processing request. Send that request now.')
-
-    async def revoke(update, context):
-        if is_owner(update, settings.user_id):
-            ws.rights = False
-            await update.message.reply_text('Authorization revoked.')
+            'YouTube requires internet.')
 
     async def reset(update, context):
         if is_owner(update, settings.user_id):
@@ -120,14 +109,13 @@ def build_app(settings):
             await message.reply_text('Request failed. Check model availability, dependencies and file format. No private error details were logged.')
         finally:
             ws.clear_cache()
-            ws.rights = False
             ws.deliveries.clear()
 
     async def error_handler(update, context):
         # Never log Telegram request URLs: they contain the bot token.
         logging.getLogger('fileai').error('Telegram handler failed; details suppressed.')
 
-    for name, handler in [('start', start), ('help', start), ('authorize', authorize), ('revoke', revoke), ('reset', reset), ('files', files)]:
+    for name, handler in [('start', start), ('help', start), ('reset', reset), ('files', files)]:
         app.add_handler(CommandHandler(name, handler))
     app.add_handler(MessageHandler(~filters.COMMAND & (filters.TEXT | filters.ATTACHMENT), handle))
     app.add_error_handler(error_handler)

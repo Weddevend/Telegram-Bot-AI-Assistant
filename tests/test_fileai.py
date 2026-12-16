@@ -50,12 +50,6 @@ def test_url_canonicalized():
     assert youtube_url('https://youtu.be/jNQXAC9IVRw?list=abc') == 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
 
 
-def test_permission_gate(tools):
-    for name, args in [('download_youtube', {'url': 'https://youtu.be/jNQXAC9IVRw'}), ('remove_image_watermark', dict(file_id='a'*32+'.png', x=1,y=1,width=2,height=2))]:
-        result = invoke(tools, name, **args)
-        assert not result['ok'] and '/authorize' in result['error']
-
-
 def test_image_pdf_text_summary(ws, tools):
     from PIL import Image
     import pymupdf
@@ -111,11 +105,10 @@ def test_owner_only_private_chat():
 def test_reset_and_expiry(ws):
     p = ws.allocate('.txt')
     p.write_text('data')
-    ws.rights = True
     ws.cleanup(age=-1)
     assert not p.exists()
     ws.reset()
-    assert not ws.rights and not list(ws.root.iterdir())
+    assert not list(ws.root.iterdir())
 
 
 def test_oembed_mock(tools, monkeypatch):
@@ -250,3 +243,18 @@ def test_followup_passes_replied_file_to_agent(monkeypatch):
     asyncio.run(app.handlers[0][-1].callback(update, None))
     database.recent.assert_called_once_with(55)
     assert json.loads(agent.invoke.call_args.kwargs['file_context'])[0][1] == 'lecture.pdf'
+
+
+def test_watermark_direct_request(ws):
+    import cv2
+    import numpy as np
+    frame = np.full((240, 480, 3), 110, dtype=np.uint8)
+    cv2.putText(frame, 'WATERMARK', (42,135), cv2.FONT_HERSHEY_SIMPLEX, 2, (170,)*3, 3)
+    source = ws.allocate('.png')
+    cv2.imwrite(str(source), frame)
+    agent = FileAgent(ws, ToolModel(responses=[]))
+    context = json.dumps([[source.name, 'photo.png']])
+    assert '/authorize' not in agent.invoke('удали водяной знак', context)
+    assert len(ws.deliveries) == 1
+    edited = cv2.imread(str(ws.get(ws.deliveries[0])))
+    assert edited[60:150].max() < 125

@@ -9,15 +9,15 @@ FileAI turns natural-language requests into local document and media operations.
 | `remove_background` | Local rembg default segmentation model; transparent PNG |
 | `compress_image` | Pillow optimized JPEG, adjustable quality |
 | `images_to_pdf` | img2pdf; up to 20 photos in supplied order |
-| `remove_image_watermark` | OpenCV inpainting in a user-specified rectangle; authorization required |
+| `remove_image_watermark` | Automatic detection of light, dark and tilted text. Preserves PNG transparency. |
 | `compress_video` | FFmpeg H.264/AAC MP4, adjustable CRF |
 | `extract_audio` | FFmpeg MP3 extraction |
-| `remove_video_watermark` | FFmpeg delogo, fixed rectangle; authorization required |
+| `remove_video_watermark` | FFmpeg removes fixed lettering using a mask estimated from several frames. |
 | `transcribe_video` | Local OpenAI Whisper, TXT and SRT output |
 | `docx_to_pdf` | Headless LibreOffice, isolated temporary profile |
 | `pdf_to_docx` | pdf2docx, best effort editable layout |
 | `extract_pdf_text` | PyMuPDF text-layer extraction |
-| `summarize_text` | LCEL `prompt | llm | StrOutputParser`, chunk summaries then synthesis |
+| `summarize_text` | LCEL `prompt \| llm \| StrOutputParser`, chunk summaries then synthesis |
 | `get_video_info` | Real keyless YouTube oEmbed API, parsed JSON title/author |
 | `download_youtube` | yt-dlp, authorized public single videos only |
 | `get_subtitles` | yt-dlp human or automatic VTT captions when available |
@@ -51,15 +51,13 @@ nano .env
 
 Set these locally, never in source code:
 
-- `OPENROUTER_API_KEY`: your **new, rotated** OpenRouter key.
-- `TELEGRAM_BOT_TOKEN`: the replacement token issued by BotFather.
-- `LANGSMITH_API_KEY`: a replacement LangSmith key.
+- `OPENROUTER_API_KEY`: your OpenRouter key.
+- `TELEGRAM_BOT_TOKEN`: the token issued by BotFather.
+- `LANGSMITH_API_KEY`: optional key for tracing.
 - `ALLOWED_TELEGRAM_USER_ID`: your positive numeric Telegram user ID, not your username, bot ID or phone number. Obtain it from a trusted Telegram ID lookup or an existing authenticated Telegram client. Keep it local. The bot intentionally refuses startup without this value and ignores group chats and other users.
 - `MODEL_NAME`: a current OpenRouter model with `tools` support. Do not assume the model named in an earlier chat exists or is still free.
 - `LANGSMITH_TRACING=true` to enable privacy-preserving operational traces. Default is false, so development/testing does not upload anything accidentally.
 - `WHISPER_MODEL=base` (optional; allowed: tiny/base/small).
-
-The Telegram owner ID is configured in the local `.env`. The supplied credentials were placed only in the local ignored `.env`. They are not in the distributable archive. They appeared in chat and should be revoked and replaced before deployment.
 
 ```bash
 python -m fileai.doctor
@@ -78,18 +76,23 @@ Only one polling process should use a bot token at a time. Stop with Ctrl-C. A p
 2. Upload a document, image, video or audio. The bot returns a random file ID. Photos sent as Telegram photos are already compressed; send as a document to preserve original quality.
 3. Send a task, optionally as the upload caption. For multiple photos, upload each first and include their IDs in the desired order.
 4. Generated files are sent automatically. Follow-ups can refer to previous file IDs; `/files` lists available files.
-5. Before downloading YouTube/subtitles or removing a watermark, send `/authorize` to affirm you own the content or have the necessary permission. Authorization is enforced in code, not by trusting an LLM argument. It lasts for the next processing request, including multiple tools in that request. `/revoke` cancels it.
-6. `/reset` deletes local files and in-memory chat history. It does not delete messages from Telegram or provider records.
+5. `/reset` deletes stored files and in-memory chat history. It does not delete messages from Telegram or provider records.
+
+Send a photo or video with the caption `удали водяной знак`, or reply to an existing attachment.
+The bot processes this request locally and sends a separate result. To retry on the original,
+reply to its message. A failed detection leaves the original available.
 
 ## Architecture and defense notes
 
 `main.py` → `bot.py` validates the Telegram sender and accepts an upload → `FileAgent` formats a `ChatPromptTemplate` → `create_tool_calling_agent` asks the model for a tool name and typed arguments → `AgentExecutor` runs it and supplies its JSON result back to the model → the agent produces a final answer and the bot sends generated files.
 
 - `fileai/config.py`: local configuration and fail-closed access control setup.
-- `fileai/storage.py`: file IDs, containment, size limits, retention, command timeouts and YouTube URL validation.
+- `fileai/storage.py` manages temporary files, file IDs, size limits and command timeouts.
+- `fileai/postgres.py` persists the owner's uploads, results and Telegram message references.
+- `fileai/watermarks.py` locates text, estimates opacity and builds masks for photo and video processing.
 - `fileai/tools.py`: 15 typed LangChain tools with docstrings and safe error envelopes. The `safe` decorator applies `@tool` to a signature-preserving error wrapper.
 - `fileai/agent.py`: classic agent/executor, scratchpad, tool results and `RunnableWithMessageHistory`.
-- `fileai/prompts.py`: role, evidence rules, follow-ups, rights checks and treatment of extracted material as untrusted data.
+- `fileai/prompts.py`: role, evidence rules, follow-ups and treatment of extracted material as untrusted data.
 - `fileai/worker.py`: heavyweight local jobs in timeout-controlled subprocesses.
 - `fileai/tracing.py`: privacy-preserving request traces.
 - `fileai/demo.py`: repeatable actual agent execution with a **simulated** LLM.
@@ -136,15 +139,11 @@ Tools: `extract_pdf_text`, `summarize_text`, then another `summarize_text` call.
 
 **Bot:** [reports title and author from oEmbed]
 
-**User:** /authorize
-
-**Bot:** You confirmed ownership or permission for your next processing request.
-
 **User:** Download this video, extract the audio, transcribe it locally and summarize it in English.
 
 **Bot:** [sends permitted video, MP3, TXT, SRT and summary, if size/duration/availability limits permit]
 
-Tools: `get_video_info`; later `download_youtube` → `extract_audio` → `transcribe_video` → `summarize_text`. Eight agent iterations allow this sequence and a final response. No download is attempted without `/authorize`.
+Tools: `get_video_info`; later `download_youtube` → `extract_audio` → `transcribe_video` → `summarize_text`. Eight agent iterations allow this sequence and a final response.
 
 ## LangSmith: actual traces versus examples
 
@@ -171,38 +170,10 @@ Verified real OpenRouter traces from development are linked in `VERIFICATION.md`
 - The Telegram bot stores uploads, generated files and their names in PostgreSQL as bytea. Set DATABASE_URL in .env (default: dbname=fileai). Media tools use temporary local copies. Reply to a Telegram attachment to target it, or refer to the most recent upload/result. Files older than 24 hours are removed on startup and subsequent requests; nothing runs a cleanup timer while the app is stopped. `/reset` deletes them immediately. Storage quota is 500 MB, checked before and after operations; it is not a hard OS disk quota.
 - Supported extensions are allowlisted; parsers validate actual content. Random IDs prevent using arbitrary paths or exposing upload names. Symlinks and traversal are rejected. Commands use argument lists without a shell. File parsers are not a security sandbox; process only trusted uploads and keep dependencies updated.
 - YouTube URLs are canonicalized to individual HTTPS YouTube videos. No playlists, arbitrary sites, cookies, DRM bypass or login bypass. Downloads are limited to 30 minutes and about 45 MB; videos may have no compatible format or subtitles. Use only downloads allowed by the rights holder and applicable service terms.
-- Compression is lossy and may increase small/already-optimized files. Review results. Watermark removal is approximate inpainting of a fixed rectangle, not recovery of the hidden original; moving marks are not tracked.
+- Compression is lossy and may increase small/already-optimized files. Review results. Watermark detection looks for aligned text. Natural lettering can be mistaken for a mark. Moving overlays and graphic logos may be missed. Some traces may remain on complex textures.
 - PDF-to-DOCX may change layout. No OCR: scanned PDFs can produce no text. Encrypted/oversized PDFs are rejected. DOCX files with external relationships (including external hyperlinks) are rejected to prevent fetching remote resources.
 - Local Whisper/rembg can be slow, especially on first use. Jobs have timeouts; very large or long files may fail. No promise of instant processing or unlimited free usage.
 - Never turn on HTTP debug logs: Telegram URLs contain the bot token. Do not upload `.env`, user files, model weights or unredacted traces.
-
-## GitHub submission (manual; nothing is published automatically)
-
-Create an empty repository on GitHub without a generated README, then run from this folder:
-
-```bash
-git init
-git branch -M main
-git check-ignore .env
-# Expected: .env
-git add .gitignore .env.example README.md VERIFICATION.md requirements.txt pytest.ini main.py fileai tests
-# If present, also add requirements-lock.txt after reviewing it.
-git status --short
-git ls-files .env
-# Expected: NO output from the preceding command.
-git diff --cached --stat
-git diff --cached
-# Inspect the staged contents before committing.
-git commit -m "Build FileAI Telegram file assistant"
-git remote add origin https://github.com/YOUR_USERNAME/FileAI.git
-git push -u origin main
-```
-
-Use the repository URL, README and your actual LangSmith screenshots/links in the assignment submission box. For a private repository, grant the instructor access. GitHub publication has **not** been performed for you.
-
-Commit: source, tests, README, verification notes, `.env.example`, `.gitignore`, requirements and optional reviewed lockfile.
-
-Never commit: `.env` or other secret files, `.venv`, `storage`, user media/documents, model weights, logs, caches or unredacted traces. `.gitignore` does not remove a file already tracked by Git. If a secret was previously committed, rotate it first, remove it from tracking (`git rm --cached .env`), then clean repository history as appropriate. Deleting it from the latest commit alone does not revoke it.
 
 ## Official references checked during development
 

@@ -1,8 +1,14 @@
 # Verification record
 
-## Latest local setup and verification
+## Watermark processing checks (December 2026)
 
-The project at `/Users/wedness/ProjectNLP/NLP/NLP_ASSign/Ass3` is now configured with the owner's Telegram user ID in `.env`.
+The local tests exercise automatic light and dark lettering detection, tilted text, PNG transparency, a fixed video overlay with one missing sample, and the no-detection case. The photo tests compare output pixels against synthetic clean references. The video tests decode the generated MP4. Run them with:
+
+```sh
+python -m pytest -q tests/test_optional_media.py tests/test_fileai.py -k "watermark or inpainting or translucent or auto_mask or fixed_video"
+```
+
+## Earlier development checks (November 2026)
 
 - Full `pip install -r requirements.txt` completed successfully in `.venv`; `pip check` found no broken requirements. Exact versions are recorded in `requirements-lock.txt`.
 - FFmpeg and Deno are installed through Homebrew.
@@ -13,25 +19,6 @@ The project at `/Users/wedness/ProjectNLP/NLP/NLP_ASSign/Ass3` is now configured
 - Local Whisper `base` transcribed synthesized English speech and wrote valid TXT/SRT outputs. Recognition was approximate: the artificial product name was misspelled. This is a functionality check, not an accuracy benchmark.
 - Model files are stored in ignored `models/`, not in source archives.
 - Live YouTube downloads/subtitles and a user-driven Telegram file exchange have not been tested. Public oEmbed and Telegram authentication have been tested.
-
-The older record below describes the initial build **before** the complete installation. Its skipped tests and missing-owner notes are superseded by this section.
-
-
-Development checks on 2026-11-25 (Asia/Almaty).
-
-## Automated tests
-
-`python -m pytest -q`: **27 passed, 3 skipped** on Python 3.12.14, macOS arm64.
-
-Passed: opaque file IDs; traversal and symlink rejection; URL allowlist/canonicalization; rights gates; image compression; multiple photos to PDF; PDF text extraction; empty/scanned and invalid PDF handling; LCEL summary using a deterministic test model; classic agent tool invocation and multi-turn memory; private-owner filtering across Telegram handlers; captionless upload memory; quotas; expiry/reset; sanitized errors; tool schemas; mocked oEmbed; trace privacy; DOCX external-link rejection; **real LibreOffice DOCX → PDF with extracted-text validation**.
-
-Skipped because dependencies were absent: real PDF → DOCX, OpenCV inpainting, FFmpeg compression/audio extraction. These optional tests are included and run automatically when dependencies are installed.
-
-`pip check`: no broken requirements in the installed core test environment. The complete ML environment was NOT installed: the optional OpenCV wheel download fell to about 18 KB/s with roughly 40 minutes remaining for that wheel alone, so it was stopped. This is not a successful full-stack dependency verification.
-
-Core versions exercised: langchain-classic 1.1.0, langchain-core 1.8.4, langchain-openai 1.8.5, langsmith 0.16.2, python-telegram-bot 22.8, Pillow 11.3.0, PyMuPDF 1.26.3, img2pdf 0.6.3. Requirements use bounded major versions, not a full reproducible lockfile. Re-run tests after installing on your machine.
-
-LangChain reports deprecation warnings for the requested classic memory APIs; the requested architecture still executed successfully with these versions. PyMuPDF emitted SWIG deprecation warnings, not test failures.
 
 ## Live API checks
 
@@ -52,19 +39,3 @@ Read back from the service after upload. All inspected runs had empty inputs and
 - [Follow-up using conversation history](https://smith.langchain.com/o/ab2591fc-ffe5-4cfb-aa85-36912aeffaaf/projects/p/d38603e2-b882-4f9b-b712-50820c283d13/r/01a213d7-07eb-77d9-863a-ab7b510af6c5?poll=true): 13 inspected runs; types chain, llm, parser, prompt.
 
 For the defense, capture the visible run tree or grant the instructor access. No fabricated screenshots or public trace URLs are provided.
-
-## Not verified end to end
-
-- Telegram polling/file transfer with the actual owner (the owner's numeric user ID is not supplied).
-- rembg model download/inference and local Whisper model download/transcription.
-- FFmpeg compression, audio extraction and delogo on actual media.
-- PDF-to-DOCX layout fidelity, real OpenCV inpainting and YouTube download/subtitle availability.
-- The complete set of heavy ML wheels together, and behavior on Intel Macs or older macOS releases.
-
-These functions have implementations, but should not be presented as tested live. Install the full requirements plus FFmpeg, Deno and LibreOffice; run doctor and all tests, then try your own authorized media.
-
-## Delivery and secrets
-
-The source archive is built from an explicit source-file allowlist. It contains no `.env`, virtual environment, Git history, private media, model weights or logs. A byte-for-byte scan against all three supplied credentials passed. Local `.env` permissions are 0600 and Git ignores it; `git ls-files .env` returned no files. A local Git repository was initialized for convenience; no commit, remote or GitHub publication was made.
-
-The local `.env` has the verified model selected and privacy-preserving operational tracing enabled. `ALLOWED_TELEGRAM_USER_ID` remains blank pending your own ID. This intentionally prevents accidental public bot access. Rotate all three exposed credentials before use.

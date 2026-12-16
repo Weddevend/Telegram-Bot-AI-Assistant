@@ -54,6 +54,8 @@ platformdirs==4.14.8
 pluggy==1.7.0
 pooch==1.9.0
 protobuf==7.36.2
+psycopg==3.3.10
+psycopg-binary==3.3.10
 pycryptodomex==3.24.2
 pydantic==2.14.4
 pydantic_core==2.50.5

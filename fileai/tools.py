@@ -1,7 +1,6 @@
 """Typed tools with per-session storage and sanitized recoverable errors."""
 import functools
 import json
-import os
 import re
 import shutil
 import sys
@@ -25,9 +24,9 @@ def build_tools(ws: Workspace, llm):
                 return json.dumps({'ok': True, 'result': fn(*args, **kwargs)}, ensure_ascii=False)
             except ValueError as exc:
                 # Only application-controlled messages are exposed; library values may contain paths.
-                allowed = ('First send /authorize', 'Use a file ID', 'File unavailable', 'Wrong file type',
+                allowed = ('Use a file ID', 'File unavailable', 'Wrong file type',
                            'Required executable', 'Processing failed', 'Output exceeds', 'Storage limit',
-                           'Only individual', 'Use an HTTPS', 'Rectangle', 'Quality', 'Language', 'Too many')
+                           'Only individual', 'Use an HTTPS', 'Rectangle', 'Watermark', 'Quality', 'Language', 'Too many')
                 msg = str(exc)
                 return json.dumps({'ok': False, 'error': msg if msg.startswith(allowed) else 'Invalid input or unsupported file.'})
             except Exception:
@@ -36,16 +35,20 @@ def build_tools(ws: Workspace, llm):
         result.handle_validation_error = 'Invalid tool arguments. Check required fields and types.'
         return result
 
-    def image(file_id):
+    def image(file_id, *, preserve_alpha=False):
         from PIL import Image, ImageOps
         Image.MAX_IMAGE_PIXELS = 25_000_000
         path = ws.get(file_id, {'.jpg', '.jpeg', '.png', '.webp'})
         with Image.open(path) as im:
             if im.width * im.height > 25_000_000:
                 raise ValueError('Image too large.')
-            return ImageOps.exif_transpose(im).convert('RGB')
+            transparent = 'A' in im.getbands() or 'transparency' in im.info
+            mode = 'RGBA' if preserve_alpha and transparent else 'RGB'
+            return ImageOps.exif_transpose(im).convert(mode)
 
     def rectangle(x, y, width, height, w, h):
+        if None in (x, y, width, height):
+            raise ValueError('Rectangle needs all four coordinates or none.')
         if min(x, y) < 0 or min(width, height) <= 0 or x + width > w or y + height > h:
             raise ValueError('Rectangle is outside the image/video.')
 
@@ -99,18 +102,25 @@ def build_tools(ws: Workspace, llm):
         return ws.publish(out)
 
     @safe
-    def remove_image_watermark(file_id: str, x: int, y: int, width: int, height: int) -> dict:
-        """Approximate inpainting of an authorized image rectangle, in pixels; requires /authorize."""
-        ws.require_rights()
+    def remove_image_watermark(file_id: str, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None) -> dict:
+        """Locate and inpaint a text watermark automatically. Optional explicit pixel rectangle."""
         import cv2
         import numpy as np
-        rgb = image(file_id)
-        rectangle(x, y, width, height, *rgb.size)
-        arr = cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
-        mask = np.zeros(arr.shape[:2], dtype=np.uint8)
-        mask[y:y+height, x:x+width] = 255
+        source = image(file_id, preserve_alpha=True)
+        arr = cv2.cvtColor(np.asarray(source), cv2.COLOR_RGB2BGR)
+        if all(value is None for value in (x, y, width, height)):
+            from .watermarks import remove_text
+            restored = remove_text(arr)
+        else:
+            rectangle(x, y, width, height, *source.size)
+            mask = np.zeros(arr.shape[:2], dtype=np.uint8)
+            mask[y:y+height, x:x+width] = 255
+            restored = cv2.inpaint(arr, mask, 3, cv2.INPAINT_TELEA)
         out = ws.allocate('.png')
-        cv2.imwrite(str(out), cv2.inpaint(arr, mask, 3, cv2.INPAINT_TELEA))
+        if source.mode == 'RGBA':
+            restored = np.dstack((restored, np.asarray(source.getchannel('A'))))
+        if not cv2.imwrite(str(out), restored):
+            raise ValueError('Processing failed while saving the image.')
         return ws.publish(out)
 
     @safe
@@ -126,19 +136,32 @@ def build_tools(ws: Workspace, llm):
         return ffmpeg(file_id, '.mp3', ['-vn', '-c:a', 'libmp3lame', '-b:a', '128k'])
 
     @safe
-    def remove_video_watermark(file_id: str, x: int, y: int, width: int, height: int) -> dict:
-        """Approximate removal of a fixed authorized video rectangle; requires /authorize."""
-        ws.require_rights()
+    def remove_video_watermark(file_id: str, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None) -> dict:
+        """Automatically remove fixed overlay text. Supply a rectangle only if explicitly given."""
         import cv2
-        cap = cv2.VideoCapture(str(ws.get(file_id)))
+        from .watermarks import video_mask
+
+        source = ws.get(file_id, {'.mp4', '.mov', '.mkv', '.webm'})
+        cap = cv2.VideoCapture(str(source))
+        automatic = all(value is None for value in (x, y, width, height))
         try:
-            w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            if automatic:
+                mask = video_mask(cap)
         finally:
             cap.release()
+        encoding = ['-c:v', 'libx264', '-crf', '20', '-c:a', 'aac', '-movflags', '+faststart']
+        if automatic:
+            with tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / 'mask.png'
+                if not cv2.imwrite(str(path), mask):
+                    raise ValueError('Processing failed while saving the mask.')
+                return ffmpeg(file_id, '.mp4', ['-vf', f'removelogo=filename={path}', *encoding])
         rectangle(x, y, width, height, w, h)
         if x < 1 or y < 1 or x + width >= w or y + height >= h:
             raise ValueError('Rectangle needs a one-pixel border for FFmpeg delogo.')
-        return ffmpeg(file_id, '.mp4', ['-vf', f'delogo=x={x}:y={y}:w={width}:h={height}', '-c:v', 'libx264', '-crf', '23', '-c:a', 'aac'])
+        return ffmpeg(file_id, '.mp4', ['-vf', f'delogo=x={x}:y={y}:w={width}:h={height}', *encoding])
 
     @safe
     def transcribe_video(file_id: str) -> dict:
@@ -231,7 +254,6 @@ def build_tools(ws: Workspace, llm):
         return {k: str(data.get(k, ''))[:1000] for k in ('title', 'author_name', 'author_url', 'provider_name')}
 
     def youtube(url, subtitles=False, language='en'):
-        ws.require_rights()
         url = youtube_url(url)
         if not re.fullmatch(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?', language):
             raise ValueError('Language must be a code such as en or ru.')
@@ -254,12 +276,12 @@ def build_tools(ws: Workspace, llm):
 
     @safe
     def download_youtube(url: str) -> list[dict]:
-        """Download a permitted public YouTube video, <=30 minutes/45MB, after /authorize. No DRM bypass."""
+        """Download a permitted public YouTube video, <=30 minutes/45MB. No DRM bypass."""
         return youtube(url)
 
     @safe
     def get_subtitles(url: str, language: str = 'en') -> list[dict]:
-        """Fetch available public YouTube VTT subtitles in a language after /authorize; not all videos have them."""
+        """Fetch available public YouTube VTT subtitles in a language; not all videos have them."""
         return youtube(url, True, language)
 
     return [remove_background, compress_image, images_to_pdf, remove_image_watermark,

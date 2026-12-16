@@ -16,7 +16,6 @@ class Workspace:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.rights = False
         self.deliveries: list[str] = []
 
     def allocate(self, extension: str) -> Path:
@@ -60,12 +59,7 @@ class Workspace:
     def reset(self):
         shutil.rmtree(self.root)
         self.root.mkdir(mode=0o700)
-        self.rights = False
         self.deliveries.clear()
-
-    def require_rights(self):
-        if not self.rights:
-            raise ValueError('First send /authorize to confirm ownership or permission for this request.')
 
 
 def run(args: list[str], timeout=300):
