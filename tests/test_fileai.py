@@ -289,3 +289,50 @@ def test_public_access_only_in_private_chats():
     update.effective_chat.type = 'private'
     update.effective_user = None
     assert not is_owner(update, None)
+
+
+@pytest.mark.parametrize('text', [
+    'Очисти БД', 'нужно очистить дб', 'Очистить мою базу данных!',
+    'Пожалуйста, удали все мои данные.', 'очисти БД от всех моих данных',
+    'Сотри мои данные из базы данных', 'Clear my database', 'delete all my data',
+])
+def test_clear_direct_request(text):
+    from fileai.bot import is_reset_request
+    assert is_reset_request(SimpleNamespace(text=text))
+
+
+@pytest.mark.parametrize('text', [
+    'не очищай бд', 'как очистить базу данных?', 'очистить БД?', '«очисти БД»',
+    'удали файл', 'удали все данные другого пользователя', 'переведи: очисти БД',
+    'очисти БД кроме последнего файла', 'очисти базу если я скажу да', None,
+])
+def test_clear_only_explicit_instructions(text):
+    from fileai.bot import is_reset_request
+    assert not is_reset_request(SimpleNamespace(text=text, caption='очисти БД'))
+    assert not is_reset_request(SimpleNamespace(text='очисти БД', forward_origin=object()))
+
+
+def test_failed_cleanup_does_not_report_success(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    import fileai.bot as bot
+
+    storage = MagicMock()
+    storage.reset.side_effect = [RuntimeError('private failure'), 3]
+    agent = MagicMock()
+    monkeypatch.setattr(bot, 'PostgresWorkspace', lambda databases, owner: storage)
+    monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
+    monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm: agent)
+    app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False))
+    message = SimpleNamespace(text='Очисти БД', reply_text=AsyncMock())
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=42),
+                             effective_chat=SimpleNamespace(type='private'), message=message)
+    handle = app.handlers[0][-1].callback
+    asyncio.run(handle(update, None))
+    reply = message.reply_text.await_args.args[0]
+    assert 'Не удалось' in reply and 'private failure' not in reply
+    agent.history.clear.assert_not_called()
+    asyncio.run(handle(update, None))
+    assert 'Удалено файлов: 3' in message.reply_text.await_args.args[0]
+    agent.history.clear.assert_called_once()
+    agent.invoke.assert_not_called()

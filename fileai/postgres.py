@@ -1,5 +1,6 @@
 """One PostgreSQL database per Telegram sender, plus a private scratch directory."""
 import re
+from contextlib import contextmanager
 import tempfile
 from pathlib import Path
 from uuid import uuid4
@@ -36,7 +37,12 @@ class UserDatabases:
                     ready boolean NOT NULL DEFAULT true
                 )
             """)
-            # Pin the legacy single-owner database before expiry or a reset can empty it.
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS fileai_empty_databases (
+                    db_name name PRIMARY KEY
+                )
+            """)
+            # Keep the original owner's files accessible across upgrades.
             db.execute("""
                 INSERT INTO fileai_user_databases(owner_id, db_name)
                 SELECT owner_id, current_database() FROM fileai_files
@@ -53,31 +59,72 @@ class UserDatabases:
                              (owner,)).fetchone()
         return make_conninfo(self.dsn, dbname=row[0]) if row else None
 
-    def provision(self, owner):
-        # CREATE DATABASE requires autocommit. Hold a session lock across creation,
-        # table setup and publication of the mapping, even with two bot processes.
+    @contextmanager
+    def locked(self, owner):
+        # Serialize writes and resets even when separate processes handle the same user.
+        # CREATE DATABASE requires autocommit; closing the session releases the lock.
         with psycopg.connect(self.dsn, autocommit=True, connect_timeout=5) as admin:
             admin.execute('SELECT pg_advisory_lock(%s::bigint)', (owner,))
-            # Reserve a random name first. After interruption the same owner
-            # resumes setup of the same database on the next upload.
-            admin.execute("""
-                INSERT INTO fileai_user_databases(owner_id, db_name, ready)
-                VALUES (%s, %s, false) ON CONFLICT (owner_id) DO NOTHING
-            """, (owner, 'fileai_user_' + uuid4().hex))
-            name, ready = admin.execute(
+            yield admin
+
+    def provision(self, owner):
+        with self.locked(owner) as admin:
+            return self._provision(admin, owner)
+
+    def _provision(self, admin, owner):
+        row = admin.execute(
+            'SELECT db_name, ready FROM fileai_user_databases WHERE owner_id=%s',
+            (owner,)).fetchone()
+        if row:
+            name, ready = row
+            if ready:
+                return make_conninfo(self.dsn, dbname=name)
+        else:
+            # Claim a scrubbed database or reserve a fresh name in one transaction.
+            with admin.transaction():
+                empty = admin.execute("""
+                    DELETE FROM fileai_empty_databases WHERE db_name = (
+                        SELECT db_name FROM fileai_empty_databases
+                        LIMIT 1 FOR UPDATE SKIP LOCKED
+                    ) RETURNING db_name
+                """).fetchone()
+                name = empty[0] if empty else 'fileai_user_' + uuid4().hex
+                admin.execute("""
+                    INSERT INTO fileai_user_databases(owner_id, db_name, ready)
+                    VALUES (%s, %s, false)
+                """, (owner, name))
+        identifier = sql.Identifier(name)
+        if not admin.execute('SELECT 1 FROM pg_database WHERE datname=%s', (name,)).fetchone():
+            admin.execute(sql.SQL('CREATE DATABASE {}').format(identifier))
+        admin.execute(sql.SQL('REVOKE CONNECT ON DATABASE {} FROM PUBLIC').format(identifier))
+        dsn = make_conninfo(self.dsn, dbname=name)
+        with psycopg.connect(dsn, connect_timeout=5) as storage:
+            storage.execute(FILES_TABLE)
+        admin.execute('UPDATE fileai_user_databases SET ready=true WHERE owner_id=%s', (owner,))
+        return dsn
+
+    def clear_user(self, owner):
+        with self.locked(owner) as admin:
+            row = admin.execute(
                 'SELECT db_name, ready FROM fileai_user_databases WHERE owner_id=%s',
                 (owner,)).fetchone()
-            dsn = make_conninfo(self.dsn, dbname=name)
+            if not row:
+                return 0
+            name, ready = row
+            primary = name == admin.info.dbname
+            count = 0
+            # Commit file removal before releasing the mapping. On a failure,
+            # a retry can safely resume without exposing the database to another user.
             if ready:
-                return dsn
-            identifier = sql.Identifier(name)
-            if not admin.execute('SELECT 1 FROM pg_database WHERE datname=%s', (name,)).fetchone():
-                admin.execute(sql.SQL('CREATE DATABASE {}').format(identifier))
-            admin.execute(sql.SQL('REVOKE CONNECT ON DATABASE {} FROM PUBLIC').format(identifier))
-            with psycopg.connect(dsn, connect_timeout=5) as storage:
-                storage.execute(FILES_TABLE)
-            admin.execute('UPDATE fileai_user_databases SET ready=true WHERE owner_id=%s', (owner,))
-            return dsn
+                with psycopg.connect(self.dsn, dbname=name, connect_timeout=5) as storage:
+                    count = storage.execute('DELETE FROM fileai_files WHERE owner_id=%s', (owner,)).rowcount
+                    if not primary and storage.execute('SELECT 1 FROM fileai_files LIMIT 1').fetchone():
+                        raise RuntimeError('Unexpected files in private database')
+            with admin.transaction():
+                admin.execute('DELETE FROM fileai_user_databases WHERE owner_id=%s', (owner,))
+                if not primary:
+                    admin.execute('INSERT INTO fileai_empty_databases(db_name) VALUES (%s)', (name,))
+            return count
 
 
 class PostgresWorkspace(Workspace):
@@ -102,16 +149,15 @@ class PostgresWorkspace(Workspace):
         data = path.read_bytes()
         if not 0 < len(data) <= MAX_OUTPUT:
             raise ValueError('File exceeds processing limit or is empty.')
-        if not self.dsn:
-            self.dsn = self.databases.provision(self.owner)
-        with self.connect() as db:
-            db.execute('SELECT pg_advisory_xact_lock(%s::bigint)', (self.owner,))
-            size, = db.execute('SELECT COALESCE(sum(octet_length(payload)),0) FROM fileai_files WHERE owner_id=%s',
-                               (self.owner,)).fetchone()
-            if size + len(data) > MAX_STORAGE:
-                raise ValueError('Storage limit reached. Use /reset.')
-            db.execute('INSERT INTO fileai_files(owner_id,file_id,label,payload,message_id) VALUES (%s,%s,%s,%s,%s)',
-                       (self.owner, path.name, label[:255], data, message_id))
+        with self.databases.locked(self.owner) as admin:
+            self.dsn = self.databases._provision(admin, self.owner)
+            with self.connect() as db:
+                size, = db.execute('SELECT COALESCE(sum(octet_length(payload)),0) FROM fileai_files WHERE owner_id=%s',
+                                   (self.owner,)).fetchone()
+                if size + len(data) > MAX_STORAGE:
+                    raise ValueError('Storage limit reached. Use /reset.')
+                db.execute('INSERT INTO fileai_files(owner_id,file_id,label,payload,message_id) VALUES (%s,%s,%s,%s,%s)',
+                           (self.owner, path.name, label[:255], data, message_id))
 
     def publish(self, path):
         result = super().publish(path)
@@ -166,7 +212,7 @@ class PostgresWorkspace(Workspace):
                 db.execute(EXPIRE, (self.owner,))
 
     def reset(self):
-        if self.dsn:
-            with self.connect() as db:
-                db.execute('DELETE FROM fileai_files WHERE owner_id=%s', (self.owner,))
+        count = self.databases.clear_user(self.owner)
+        self.dsn = None
         super().reset()
+        return count

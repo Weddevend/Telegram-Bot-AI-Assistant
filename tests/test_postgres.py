@@ -24,7 +24,10 @@ def databases():
             yield catalog
         finally:
             with psycopg.connect(catalog.dsn) as db:
-                children = db.execute("SELECT db_name FROM fileai_user_databases WHERE db_name <> current_database()").fetchall()
+                children = db.execute("""
+                    SELECT db_name FROM fileai_user_databases WHERE db_name <> current_database()
+                    UNION SELECT db_name FROM fileai_empty_databases
+                """).fetchall()
             for child, in children:
                 assert child.startswith('fileai_user_')
                 admin.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(child)))
@@ -76,7 +79,9 @@ def test_legacy_and_new_users_have_distinct_databases(databases):
     with pytest.raises(ValueError, match='File unavailable'):
         first.get(upload.name)
     first.reset()
+    assert databases.lookup(41) is None
     databases.initialize()
+    assert databases.lookup(41) is None
     assert first.recent() == []
     assert PostgresWorkspace(databases, 42).get(upload.name).read_bytes() == b'second'
 
@@ -88,7 +93,8 @@ def test_concurrent_provisioning_reuses_database(databases):
     assert left == right == databases.lookup(333)
 
 
-def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatch):
+@pytest.mark.parametrize('request_text', [None, 'нужно очистить дб', 'Удали все мои данные!'])
+def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatch, request_text):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -108,13 +114,13 @@ def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatc
     app = bot.build_app(SimpleNamespace(token='123:test', user_id=None, tracing=False))
     commands = {name: h.callback for h in app.handlers[0] for name in getattr(h, 'commands', ())}
 
-    async def send(uid, command=None):
+    async def send(uid, command=None, text=None):
         async def download(path):
             path.write_text(str(uid))
 
         remote = SimpleNamespace(download_to_drive=download)
         media = SimpleNamespace(file_name='notes.txt', file_size=3, get_file=AsyncMock(return_value=remote))
-        message = SimpleNamespace(message_id=1, text=None, caption=None, document=media, video=None,
+        message = SimpleNamespace(message_id=1, text=text, caption=None, document=None if text else media, video=None,
                                   audio=None, voice=None, photo=None, reply_text=AsyncMock())
         update = SimpleNamespace(effective_user=SimpleNamespace(id=uid),
                                  effective_chat=SimpleNamespace(type='private'), message=message)
@@ -131,10 +137,45 @@ def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatc
         assert a in listing and b not in listing
         assert a in agents[101].history.messages[0].content
         assert b in agents[202].history.messages[0].content
-        await send(101, 'reset')
+        if request_text:
+            reply = await send(101, text=request_text)
+        else:
+            reply = await send(101, 'reset')
+        assert 'Удалено файлов: 1' in reply
+        assert databases.lookup(101) is None
         assert not agents[101].history.messages
         assert b in agents[202].history.messages[0].content
         assert await send(101, 'files') == 'No files.'
         assert b in await send(202, 'files')
+        assert 'Удалено файлов: 0' in await send(101, text='очисти бд')
+        assert databases.lookup(101) is None
+        assert 'Удалено файлов: 1' in await send(202, text='очисти базу данных')
 
     asyncio.run(scenario())
+
+
+def test_clear_user_erases_results_and_binding_before_reuse(databases):
+    first = PostgresWorkspace(databases, 101)
+    src = first.allocate('.txt')
+    src.write_bytes(b'original')
+    first.store(src, 'source.txt', 1)
+    output = first.allocate('.txt')
+    output.write_bytes(b'processed')
+    first.publish(output)
+    first.link_delivery(output.name, 2)
+    previous_dsn = first.dsn
+    assert first.reset() == 2
+    assert not first.deliveries and not list(first.root.iterdir())
+    assert databases.lookup(101) is None
+    with psycopg.connect(previous_dsn) as db:
+        assert db.execute('SELECT count(*) FROM fileai_files').fetchone() == (0,)
+    second = PostgresWorkspace(databases, 202)
+    path = second.allocate('.txt')
+    path.write_bytes(b'another user')
+    second.store(path, 'source.txt', 1)
+    assert second.dsn == previous_dsn
+    assert second.recent() == [(path.name, 'source.txt')]
+    with pytest.raises(ValueError, match='File unavailable'):
+        second.get(output.name)
+    assert first.reset() == 0
+    assert PostgresWorkspace(databases, 202).get(path.name).read_bytes() == b'another user'

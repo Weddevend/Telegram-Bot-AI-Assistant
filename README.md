@@ -77,7 +77,7 @@ Only one polling process should use a bot token at a time. Stop with Ctrl-C. A p
 2. Upload a document, image, video or audio. The bot returns a random file ID. Photos sent as Telegram photos are already compressed; send as a document to preserve original quality.
 3. Send a task, optionally as the upload caption. For multiple photos, upload each first and include their IDs in the desired order.
 4. Generated files are sent automatically. Follow-ups can refer to previous file IDs; `/files` lists available files.
-5. `/reset` deletes only the sender’s stored files and in-memory chat history. It does not delete messages from Telegram or provider records.
+5. Send `/reset`, `очисти БД`, `нужно очистить дб`, `удали все мои данные` or `clear my database` as a standalone private message. This immediately clears your uploads, generated files, message references, temporary copies, database mapping and bot memory. The reply includes a file count. Telegram chat messages and external provider records remain with those services. The bot handles the request locally. Forwarded messages and file captions cannot trigger a reset.
 
 Send a photo or video with the caption `удали водяной знак`, or reply to an existing attachment.
 The bot processes this request locally and sends a separate result. To retry on the original,
@@ -100,7 +100,7 @@ reply to its message. A failed detection leaves the original available.
 
 The LLM chooses tools using their names, descriptions and JSON schemas. Application code validates arguments, enforces permissions and restricts paths regardless of what the model asks. A failed tool returns `{"ok": false, "error": "..."}`; success returns `{"ok": true, "result": ...}`. oEmbed JSON is parsed and reduced to selected fields, not passed through as HTML.
 
-The main database holds the `fileai_user_databases` registry. The existing owner keeps the original `fileai_files` table. New senders get a separate `fileai_user_<uuid>` database on first file storage. Only the authenticated Telegram sender ID selects a database. A reset clears the sender’s files and retains the database for reuse.
+The main database holds the `fileai_user_databases` registry. The existing owner keeps the original `fileai_files` table. New senders get a separate `fileai_user_<uuid>` database on first file storage. Only the authenticated Telegram sender ID selects a database. After reset, the registry releases the sender’s ID. The catalog keeps only the empty private database name in `fileai_empty_databases` for reuse. The main database always remains the catalog.
 
 Each sender has a separate temporary directory, output queue and chat history. The bot keeps up to six prior exchanges for the 64 most recently active sessions. Restart or eviction clears chat memory. Stored files remain accessible through `/files` and replies until expiry. Requests are processed sequentially. The host’s disk and the bot’s API quota are shared.
 
