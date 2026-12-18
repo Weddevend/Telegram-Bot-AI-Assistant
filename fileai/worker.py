@@ -9,9 +9,15 @@ def main():
     model_root = Path(__file__).resolve().parents[1] / 'models'
     os.environ.setdefault('U2NET_HOME', str(model_root / 'rembg'))
     os.environ.setdefault('XDG_CACHE_HOME', str(model_root / 'cache'))
-    if operation == 'background':
-        from rembg import remove
-        Path(target).write_bytes(remove(Path(source).read_bytes()))
+    if operation in {'background-best', 'background-light'}:
+        from PIL import Image
+        from .background import BEST, LIGHT, NoSubject, remove_background
+        from .storage import NO_SUBJECT_CODE
+        try:
+            with Image.open(source) as image:
+                remove_background(image, BEST if operation.endswith('best') else LIGHT).save(target)
+        except NoSubject:
+            sys.exit(NO_SUBJECT_CODE)
     elif operation == 'pdf_docx':
         import pymupdf
         from pdf2docx import Converter

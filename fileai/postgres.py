@@ -1,5 +1,4 @@
 """One PostgreSQL database per Telegram sender, plus a private scratch directory."""
-import re
 from contextlib import contextmanager
 import tempfile
 from pathlib import Path
@@ -9,7 +8,7 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from .storage import EXTENSIONS, MAX_OUTPUT, MAX_STORAGE, Workspace
+from .storage import EXTENSIONS, MAX_OUTPUT, MAX_STORAGE, ToolError, Workspace
 
 
 FILES_TABLE = """
@@ -142,42 +141,44 @@ class PostgresWorkspace(Workspace):
 
     def connect(self):
         if not self.dsn:
-            raise ValueError('File unavailable. Upload it again.')
+            raise ToolError('File unavailable. Upload it again.')
         return psycopg.connect(self.dsn, connect_timeout=5)
 
     def store(self, path, label, message_id=None):
         data = path.read_bytes()
         if not 0 < len(data) <= MAX_OUTPUT:
-            raise ValueError('File exceeds processing limit or is empty.')
+            raise ToolError('File exceeds processing limit or is empty.')
         with self.databases.locked(self.owner) as admin:
             self.dsn = self.databases._provision(admin, self.owner)
             with self.connect() as db:
                 size, = db.execute('SELECT COALESCE(sum(octet_length(payload)),0) FROM fileai_files WHERE owner_id=%s',
                                    (self.owner,)).fetchone()
                 if size + len(data) > MAX_STORAGE:
-                    raise ValueError('Storage limit reached. Use /reset.')
+                    raise ToolError('Storage limit reached. Use /reset.')
                 db.execute('INSERT INTO fileai_files(owner_id,file_id,label,payload,message_id) VALUES (%s,%s,%s,%s,%s)',
                            (self.owner, path.name, label[:255], data, message_id))
 
-    def publish(self, path):
-        result = super().publish(path)
-        try:
-            self.store(path, 'Generated ' + path.suffix)
-        except Exception:
-            self.deliveries.pop()
-            raise
-        return result
+    def delete(self, ref):
+        file_id = self.resolve(ref)
+        with self.connect() as db:
+            row = db.execute('DELETE FROM fileai_files WHERE owner_id=%s AND file_id=%s RETURNING label',
+                             (self.owner, file_id)).fetchone()
+        if not row:
+            raise ToolError('File unavailable. Upload it again.')
+        (self.root / file_id).unlink(missing_ok=True)
+        return row[0]
 
     def get(self, file_id, extensions=None):
-        if not re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]+', file_id) or Path(file_id).suffix not in EXTENSIONS:
-            raise ValueError('Use a file ID returned by this bot.')
+        file_id = self.resolve(file_id)
+        if Path(file_id).suffix not in EXTENSIONS:
+            raise ToolError('Use a file ID returned by this bot.')
         path = self.root / file_id
         if not path.exists():
             with self.connect() as db:
                 row = db.execute('SELECT payload FROM fileai_files WHERE owner_id=%s AND file_id=%s',
                                  (self.owner, file_id)).fetchone()
             if not row:
-                raise ValueError('File unavailable. Upload it again.')
+                raise ToolError('File unavailable. Upload it again.')
             path.write_bytes(row[0])
         return super().get(file_id, extensions)
 

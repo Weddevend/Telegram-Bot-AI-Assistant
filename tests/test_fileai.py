@@ -6,7 +6,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage, HumanMessage
 from fileai.storage import Workspace, youtube_url
 from fileai.tools import build_tools
-from fileai.agent import FileAgent
+from fileai.agent import FileAgent, History, Reply
 from fileai.bot import is_owner
 
 class ToolModel(FakeMessagesListChatModel):
@@ -76,7 +76,7 @@ def test_validation_and_errors(tools):
     assert not invoke(tools, 'compress_image', file_id='missing', quality=999)['ok']
     assert isinstance(tools['compress_image'].invoke({'file_id':'missing','quality':'bad'}), str)
     assert not invoke(tools, 'get_video_info', url='https://localhost/secret')['ok']
-    assert len(tools) == 15
+    assert len(tools) == 23
     for t in tools.values():
         assert t.description and t.args_schema.model_json_schema()['properties']
 
@@ -85,6 +85,7 @@ def test_agent_tool_call_and_followup(ws):
     responses = [
         AIMessage(content='', tool_calls=[{'name':'compress_image','args':{'file_id':'missing'},'id':'call1','type':'tool_call'}]),
         AIMessage(content='Please upload the image.'),
+        AIMessage(content='PASS'),
         AIMessage(content='You asked to compress an image.')]
     model = ToolModel(responses=responses)
     agent = FileAgent(ws, model)
@@ -191,14 +192,13 @@ def test_bot_denies_unauthorized_without_network(tmp_path, monkeypatch):
 def test_captionless_upload_enters_memory(tmp_path, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
-    from langchain_core.chat_history import InMemoryChatMessageHistory
     import fileai.bot as bot
     from unittest.mock import MagicMock
     database = MagicMock()
     database.allocate.side_effect = Workspace(tmp_path).allocate
     monkeypatch.setattr(bot, 'PostgresWorkspace', lambda dsn, owner: database)
     monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
-    agent = SimpleNamespace(history=InMemoryChatMessageHistory())
+    agent = SimpleNamespace(history=History())
     monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm: agent)
     app=bot.build_app(SimpleNamespace(token='123:local-test', user_id=42, tracing=False))
     async def download(path):
@@ -230,7 +230,7 @@ def test_followup_passes_replied_file_to_agent(monkeypatch):
     database = MagicMock()
     database.recent.return_value = [('a' * 32 + '.pdf', 'lecture.pdf')]
     agent = MagicMock()
-    agent.invoke.return_value = 'ok'
+    agent.run.return_value = Reply('ok')
     monkeypatch.setattr(bot, 'PostgresWorkspace', lambda dsn, owner: database)
     monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
     monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm: agent)
@@ -242,7 +242,7 @@ def test_followup_passes_replied_file_to_agent(monkeypatch):
                              effective_chat=SimpleNamespace(type='private'), message=message)
     asyncio.run(app.handlers[0][-1].callback(update, None))
     database.recent.assert_called_once_with(55)
-    assert json.loads(agent.invoke.call_args.kwargs['file_context'])[0][1] == 'lecture.pdf'
+    assert json.loads(agent.run.call_args.args[1])[0][1] == 'lecture.pdf'
 
 
 def test_watermark_direct_request(ws):
@@ -335,4 +335,38 @@ def test_failed_cleanup_does_not_report_success(monkeypatch):
     asyncio.run(handle(update, None))
     assert 'Удалено файлов: 3' in message.reply_text.await_args.args[0]
     agent.history.clear.assert_called_once()
-    agent.invoke.assert_not_called()
+    agent.run.assert_not_called()
+
+
+@pytest.mark.parametrize('left, words', [(0, 'EMPTY'), (12, 'MODEL IS BUSY')])
+def test_rate_limit_explanation(monkeypatch, left, words):
+    import httpx
+    from fileai.doctor import explain_rate_limit
+    monkeypatch.delenv('LLM_BASE_URL', raising=False)
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'secret-key')
+    quota = {'used': 50 - left, 'limit': 50, 'remaining': left}
+    monkeypatch.setattr(httpx, 'get', lambda url, **kwargs: httpx.Response(
+        200, json={'data': {'free_model_daily_requests': quota}}, request=httpx.Request('GET', url)))
+    message = explain_rate_limit(RuntimeError())
+    assert words in message and 'secret-key' not in message
+    monkeypatch.setattr(httpx, 'get', lambda url, **kwargs: 1 / 0)
+    assert 'Could not read' in explain_rate_limit(RuntimeError())
+
+
+def test_find_model_lists_only_models_that_call_tools(monkeypatch, capsys):
+    import time
+    import httpx
+    import fileai.doctor as doctor
+    ids = ['a/slow:free', 'b/busy:free', 'c/fast:free', 'd/notools:free', 'e/paid']
+    catalog = [{'id': i, 'supported_parameters': [] if 'notools' in i else ['tools']} for i in ids]
+    monkeypatch.setattr(httpx, 'get', lambda url, **kwargs: httpx.Response(
+        200, json={'data': catalog}, request=httpx.Request('GET', url)))
+    busy = RuntimeError()
+    busy.status_code = 429
+    answers = {'a/slow:free': (9, True, None), 'b/busy:free': (1, False, busy), 'c/fast:free': (2, True, None)}
+    monkeypatch.setattr(doctor, 'probe', lambda name, timeout: answers[name])
+    monkeypatch.setattr(doctor, 'explain_rate_limit', lambda **kwargs: '')
+    monkeypatch.setattr(time, 'sleep', lambda seconds: None)
+    doctor.find_model()
+    result = capsys.readouterr().out.split('These work now')[1]
+    assert result.index('c/fast') < result.index('a/slow') and 'busy' not in result

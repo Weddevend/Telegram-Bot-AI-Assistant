@@ -1,5 +1,17 @@
 # Verification record
 
+## LangGraph version (18 December 2026)
+
+Checked on Linux with Python 3.12:
+
+- The automated suite passes, including the storage tests on a real PostgreSQL server, real FFmpeg, LibreOffice and pdf2docx conversions.
+- For each of the 39 evaluation tasks a hand-written correct solution passes the checks and an empty answer fails them.
+- The notebook runs from top to bottom against a local stand-in for the LLM API. Those outputs are not results and were not saved.
+
+Not checked: a real LLM with the new graph, a live Telegram chat, Whisper, rembg, YouTube downloads, and a run on Windows.
+
+The sections below describe the earlier LangChain AgentExecutor version. Its LangSmith traces do not show the new graph.
+
 ## Watermark processing checks (December 2026)
 
 The local tests exercise automatic light and dark lettering detection, tilted text, PNG transparency, a fixed video overlay with one missing sample, and the no-detection case. The photo tests compare output pixels against synthetic clean references. The video tests decode the generated MP4. Run them with:

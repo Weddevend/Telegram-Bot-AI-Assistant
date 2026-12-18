@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .storage import ToolError
+
 UNCLEAR = 'Watermark could not be located reliably.'
 
 
@@ -118,7 +120,7 @@ def detect(frame, allow_rotation=True):
     size = (max(1, round(w*ratio)), max(1, round(h*ratio)))
     small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
     if np.ptp(small, axis=(0, 1)).max() <= 18:
-        raise ValueError(UNCLEAR)
+        raise ToolError(UNCLEAR)
     best = _detect(small)
     if allow_rotation and (best is None or best.score < 4.5):
         center = (size[0]/2, size[1]/2)
@@ -131,7 +133,7 @@ def detect(frame, allow_rotation=True):
                 candidate.baseline = None
                 best = candidate
     if best is None:
-        raise ValueError(UNCLEAR)
+        raise ToolError(UNCLEAR)
     best.mask = cv2.resize(best.mask, (w, h), interpolation=cv2.INTER_NEAREST)
     best.letter_height /= ratio
     if best.baseline is not None:
@@ -143,7 +145,7 @@ def video_mask(cap):
     """Keep strokes that recur at the same position in a majority of sampled frames."""
     count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     if count <= 0:
-        raise ValueError(UNCLEAR)
+        raise ToolError(UNCLEAR)
     indices = np.linspace(0, count-1, min(7, count), dtype=int)
     votes = None
     for index in indices:
@@ -159,10 +161,10 @@ def video_mask(cap):
             votes = np.zeros_like(mask)
         votes += mask > 0
     if votes is None:
-        raise ValueError(UNCLEAR)
+        raise ToolError(UNCLEAR)
     stable = (votes > len(indices)//2).astype(np.uint8) * 255
     if cv2.countNonZero(stable) < max(20, .45 * cv2.countNonZero(votes)):
-        raise ValueError(UNCLEAR)
+        raise ToolError(UNCLEAR)
     return stable
 
 
