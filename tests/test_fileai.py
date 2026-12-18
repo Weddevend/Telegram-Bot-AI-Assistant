@@ -351,3 +351,22 @@ def test_rate_limit_explanation(monkeypatch, left, words):
     assert words in message and 'secret-key' not in message
     monkeypatch.setattr(httpx, 'get', lambda url, **kwargs: 1 / 0)
     assert 'Could not read' in explain_rate_limit(RuntimeError())
+
+
+def test_find_model_lists_only_models_that_call_tools(monkeypatch, capsys):
+    import time
+    import httpx
+    import fileai.doctor as doctor
+    ids = ['a/slow:free', 'b/busy:free', 'c/fast:free', 'd/notools:free', 'e/paid']
+    catalog = [{'id': i, 'supported_parameters': [] if 'notools' in i else ['tools']} for i in ids]
+    monkeypatch.setattr(httpx, 'get', lambda url, **kwargs: httpx.Response(
+        200, json={'data': catalog}, request=httpx.Request('GET', url)))
+    busy = RuntimeError()
+    busy.status_code = 429
+    answers = {'a/slow:free': (9, True, None), 'b/busy:free': (1, False, busy), 'c/fast:free': (2, True, None)}
+    monkeypatch.setattr(doctor, 'probe', lambda name, timeout: answers[name])
+    monkeypatch.setattr(doctor, 'explain_rate_limit', lambda: '')
+    monkeypatch.setattr(time, 'sleep', lambda seconds: None)
+    doctor.find_model()
+    result = capsys.readouterr().out.split('These work now')[1]
+    assert result.index('c/fast') < result.index('a/slow') and 'busy' not in result

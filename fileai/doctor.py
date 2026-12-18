@@ -29,41 +29,82 @@ def explain_rate_limit(exc=None) -> str:
     return line + ' The quota is fine: the MODEL IS BUSY or you sent over 20 requests in a minute. Try another model.'
 
 
-def check_llm(model=None):
-    """Does the model answer, how fast, and does it call tools? Costs one request."""
+def probe(model, timeout=60):
+    """Send one small request. Returns (seconds, whether a correct tool call came back, error)."""
     import time
     from types import SimpleNamespace
-    from dotenv import load_dotenv
     from langchain_core.tools import tool
     from .agent import make_llm
-    from .storage import ROOT
-    load_dotenv(ROOT / '.env')
-    model = model or os.getenv('MODEL_NAME', '').strip()
-    key = os.getenv('OPENROUTER_API_KEY', '').strip()
-    if not model or not key:
-        raise SystemExit('Set OPENROUTER_API_KEY and MODEL_NAME in .env.')
 
     @tool
     def calculate(expression: str) -> str:
         """Exact arithmetic."""
         return expression
 
-    print('Model:', model, '- waiting up to 60 seconds...', flush=True)
-    llm = make_llm(SimpleNamespace(model=model, api_key=key), timeout=60, max_retries=0)
+    llm = make_llm(SimpleNamespace(model=model, api_key=os.environ['OPENROUTER_API_KEY'].strip()),
+                   timeout=timeout, max_retries=0)
     started = time.monotonic()
     try:
         answer = llm.bind_tools([calculate]).invoke('Use the tool to compute 48500+73250.')
     except Exception as exc:
-        status = getattr(exc, 'status_code', None)
-        hint = {401: 'the key is wrong', 402: 'not enough credits', 404: 'this model does not exist or has no tool support',
-                429: 'a rate limit'}.get(status, 'no answer from the model')
-        print(f'FAILED after {time.monotonic() - started:.0f}s: {type(exc).__name__}, HTTP {status}: {hint}.')
-        if status == 429:
-            print(explain_rate_limit(exc))
+        return time.monotonic() - started, False, exc
+    called = any(c['name'] == 'calculate' and '48500' in str(c['args']) for c in answer.tool_calls)
+    return time.monotonic() - started, called, None
+
+
+def reason(exc):
+    status = getattr(exc, 'status_code', None)
+    return {401: 'the key is wrong', 402: 'not enough credits', 403: 'access denied',
+            404: 'this model does not exist or has no tool support', 429: 'busy or rate limit',
+            }.get(status, 'no answer') + (f' (HTTP {status})' if status else f' ({type(exc).__name__})')
+
+
+def check_llm(model=None):
+    """Does the model answer, how fast, and does it call tools? Costs one request."""
+    model = model or os.getenv('MODEL_NAME', '').strip()
+    if not model:
+        raise SystemExit('Set MODEL_NAME in .env.')
+    print('Model:', model, '- waiting up to 60 seconds...', flush=True)
+    seconds, called, error = probe(model)
+    if error:
+        print(f'FAILED after {seconds:.0f}s: {reason(error)}.')
+        if getattr(error, 'status_code', None) == 429:
+            print(explain_rate_limit(error))
         return
-    print(f'OK in {time.monotonic() - started:.0f}s, tool call:', 'yes' if answer.tool_calls else 'NO, choose another model')
+    print(f'OK in {seconds:.0f}s, tool call:', 'yes' if called else 'NO, choose another model')
     if model.endswith(':free'):
         print(explain_rate_limit())
+
+
+def find_model(count=8):
+    """Try free models that declare tool support, one request each, and show which ones work now."""
+    import time
+    import httpx
+    from .agent import OPENROUTER
+    try:
+        models = httpx.get(OPENROUTER + '/models', timeout=30).raise_for_status().json()['data']
+    except Exception:
+        raise SystemExit('Could not load the model catalog from OpenRouter.') from None
+    names = [m['id'] for m in models
+             if m['id'].endswith(':free') and 'tools' in (m.get('supported_parameters') or [])]
+    print(f'{len(names)} free models with tools. Trying {min(count, len(names))}, up to 40 seconds each.')
+    working = []
+    for name in names[:count]:
+        print(f'  {name:55} ', end='', flush=True)
+        seconds, called, error = probe(name, timeout=40)
+        print(reason(error) if error else f'OK {seconds:.0f}s, tool call: {"yes" if called else "no"}', flush=True)
+        if getattr(error, 'status_code', None) == 401:
+            return
+        if called:
+            working.append((seconds, name))
+        time.sleep(3)  # stay under 20 requests a minute
+    if working:
+        print('\nThese work now, the fastest first. Put one into MODEL_NAME in .env:')
+        for seconds, name in sorted(working):
+            print(f'  {name}')
+    else:
+        print('\nNone of them works now. Try again later.')
+    print(explain_rate_limit())
 
 
 def main():
@@ -71,9 +112,15 @@ def main():
     parser.add_argument('--online', action='store_true', help='Check public OpenRouter model catalog and YouTube oEmbed')
     parser.add_argument('--llm', action='store_true', help='Send one small tool request to MODEL_NAME and show the time')
     parser.add_argument('--model', help='With --llm: test this model instead of MODEL_NAME')
+    parser.add_argument('--find', action='store_true', help='Try up to 8 free OpenRouter models, one request each')
     args = parser.parse_args()
-    if args.llm:
-        check_llm(args.model)
+    if args.llm or args.find:
+        from dotenv import load_dotenv
+        from .storage import ROOT
+        load_dotenv(ROOT / '.env')
+        if not os.getenv('OPENROUTER_API_KEY', '').strip():
+            raise SystemExit('Set OPENROUTER_API_KEY in .env.')
+        find_model() if args.find else check_llm(args.model)
         return
     print('Python:', sys.version.split()[0], '(recommended: 3.11 or 3.12)')
     for module in ['langgraph', 'langchain_openai', 'telegram', 'PIL', 'pymupdf', 'pdf2docx', 'img2pdf', 'cv2', 'rembg', 'whisper', 'yt_dlp']:
