@@ -49,14 +49,14 @@ WATERMARK_REQUEST = re.compile(
 )
 
 
-def make_llm(settings, timeout=120, max_retries=3):
+def make_llm(settings, timeout=180, max_retries=3, chat=ChatOpenAI):
     """Any OpenAI-compatible API works: set LLM_BASE_URL, and LLM_RPM to respect a rate limit."""
     base_url = getattr(settings, 'base_url', None) or os.getenv('LLM_BASE_URL') or OPENROUTER
     rpm = float(os.getenv('LLM_RPM') or 0)
     limiter = InMemoryRateLimiter(requests_per_second=rpm / 60, max_bucket_size=1) if rpm > 0 else None
     extra = {'provider': {'require_parameters': True}} if base_url == OPENROUTER else None
-    return ChatOpenAI(model=settings.model, api_key=settings.api_key, base_url=base_url, temperature=0,
-                      timeout=timeout, max_retries=max_retries, max_tokens=4000, extra_body=extra, rate_limiter=limiter)
+    return chat(model=settings.model, api_key=settings.api_key, base_url=base_url, temperature=0,
+                      timeout=timeout, max_retries=max_retries, max_tokens=8000, extra_body=extra, rate_limiter=limiter)
 
 
 class State(TypedDict):

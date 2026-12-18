@@ -7,7 +7,6 @@ Finished runs are kept, so after a rate limit the same command continues where i
 """
 import argparse
 import json
-import logging
 import os
 import shutil
 import tempfile
@@ -16,7 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from dotenv import load_dotenv
-from openai import APIConnectionError, AuthenticationError, PermissionDeniedError, RateLimitError
+from langchain_openai import ChatOpenAI
+from openai import (APIConnectionError, AuthenticationError, InternalServerError, PermissionDeniedError,
+                    RateLimitError)
 
 from fileai.agent import MODES, FileAgent, make_llm
 from fileai.doctor import explain_rate_limit
@@ -36,7 +37,23 @@ class Interrupted(Exception):
 
 
 # Not the agent's fault: stop, save nothing for this run and continue later.
-STOP = (RateLimitError, AuthenticationError, PermissionDeniedError, APIConnectionError, Interrupted)
+STOP = (RateLimitError, AuthenticationError, PermissionDeniedError, APIConnectionError, InternalServerError,
+        Interrupted)
+PAUSES = (20, 60)  # seconds before the second and the third attempt
+
+
+class PatientChat(ChatOpenAI):
+    """Waits for a busy model. The standard client retries within 4 seconds, and every failed attempt
+    counts towards the daily quota of free models."""
+
+    def _generate(self, *args, **kwargs):
+        for pause in PAUSES:
+            try:
+                return super()._generate(*args, **kwargs)
+            except (RateLimitError, APIConnectionError, InternalServerError) as exc:
+                print(f'[{type(exc).__name__}, next attempt in {pause}s] ', end='', flush=True)
+                time.sleep(pause)
+        return super()._generate(*args, **kwargs)
 
 
 def load_tasks(split=None):
@@ -127,11 +144,7 @@ def connect(model=None):
         raise SystemExit('Set OPENROUTER_API_KEY and MODEL_NAME in .env or in Colab secrets.')
     if model.endswith(':free'):
         os.environ.setdefault('LLM_RPM', '18')
-    # Show "Retrying request ..." lines: a free model can be slow or busy, and silence looks like a hang.
-    logging.basicConfig(level=logging.WARNING, format='   [%(message)s]')
-    logging.getLogger('openai._base_client').setLevel(logging.INFO)
-    logging.getLogger('httpx').setLevel(logging.WARNING)
-    return make_llm(SimpleNamespace(model=model, api_key=key)), model
+    return make_llm(SimpleNamespace(model=model, api_key=key), max_retries=0, chat=PatientChat), model
 
 
 def main():

@@ -140,3 +140,33 @@ def test_rate_limit_stops_without_saving_a_run(tmp_path, script):
     path = tmp_path / 'runs.jsonl'
     assert run_all(limited, 'fake', 'dev', ['full'], limit=1, path=path, quiet=True) is False
     assert not path.exists()
+
+
+@pytest.mark.parametrize('failures', [1, 3])
+def test_busy_model_is_retried_slowly(monkeypatch, failures):
+    from langchain_openai import ChatOpenAI
+    from openai import RateLimitError
+    import evaluation.run as run
+
+    monkeypatch.setattr(run, 'load_dotenv', lambda path: None)
+    for name, value in {'OPENROUTER_API_KEY': 'x', 'MODEL_NAME': 'm'}.items():
+        monkeypatch.setenv(name, value)
+    pauses, attempts = [], []
+    monkeypatch.setattr(run.time, 'sleep', pauses.append)
+
+    def generate(self, *args, **kwargs):
+        attempts.append(1)
+        if len(attempts) <= failures:
+            raise RateLimitError('busy', body=None,
+                                 response=httpx.Response(429, request=httpx.Request('POST', 'http://x')))
+        return 'answer'
+
+    monkeypatch.setattr(ChatOpenAI, '_generate', generate)
+    llm, _ = run.connect()
+    assert llm.max_retries == 0
+    if failures == 1:
+        assert llm._generate([]) == 'answer' and pauses == [20]
+    else:
+        with pytest.raises(RateLimitError):
+            llm._generate([])
+        assert pauses == [20, 60] and len(attempts) == 3
