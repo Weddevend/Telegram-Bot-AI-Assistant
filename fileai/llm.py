@@ -8,6 +8,8 @@ import os
 
 from langchain_core.exceptions import (ModelAPIError, ModelAuthenticationError, ModelPermissionDeniedError,
                                        ModelRateLimitError)
+from langchain_core.exceptions import ModelConnectionError, ModelError, ModelNotFoundError, ModelTimeoutError
+from openai import APIError
 from langchain_core.rate_limiters import InMemoryRateLimiter
 from openai import APIConnectionError, AuthenticationError, InternalServerError, PermissionDeniedError, RateLimitError
 
@@ -18,6 +20,23 @@ KEYS = {'gemini': 'GEMINI_API_KEY', 'anthropic': 'ANTHROPIC_API_KEY', 'openai': 
 RATE_LIMIT = (ModelRateLimitError, RateLimitError)
 TEMPORARY = (*RATE_LIMIT, ModelAPIError, APIConnectionError, InternalServerError)
 NO_ACCESS = (ModelAuthenticationError, ModelPermissionDeniedError, AuthenticationError, PermissionDeniedError)
+
+
+def failure_key(exc):
+    if not isinstance(exc, (ModelError, APIError)):
+        return 'failed'
+    status = getattr(exc, 'status_code', None)
+    if isinstance(exc, RATE_LIMIT) or status == 429:
+        return 'rate_limit'
+    if isinstance(exc, NO_ACCESS) or status in (401, 403):
+        return 'model_access'
+    if isinstance(exc, (ModelConnectionError, ModelTimeoutError, APIConnectionError)):
+        return 'model_connection'
+    if isinstance(exc, ModelNotFoundError) or status == 404:
+        return 'model_missing'
+    if status == 402:
+        return 'model_balance'
+    return 'model_failed'
 
 
 def provider(model: str) -> str:

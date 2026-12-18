@@ -294,6 +294,21 @@ def test_model_failure_is_reported(chat):
         await chat.send(text='hello')
     asyncio.run(scenario())
     assert 'request failed' in chat.replies[-1][0]
+    assert 'file format' not in chat.replies[-1][0]
+
+
+def test_model_connection_error_is_private(chat, monkeypatch, caplog):
+    from openai import APIConnectionError
+    import httpx
+
+    def fail(*args, **kwargs):
+        raise APIConnectionError(request=httpx.Request('POST', 'https://example.org/secret-token'))
+
+    monkeypatch.setattr(FileAgent, 'run', fail)
+    asyncio.run(chat.send(text='hello'))
+    assert 'Could not reach' in chat.replies[-1][0]
+    assert 'secret-token' not in caplog.text
+    assert 'APIConnectionError' in caplog.text
 
 
 def test_missing_database_gives_a_short_hint(monkeypatch):

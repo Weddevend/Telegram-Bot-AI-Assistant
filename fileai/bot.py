@@ -13,7 +13,7 @@ from telegram.error import Conflict
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from .agent import FileAgent, make_llm
 from .config import Settings
-from .llm import RATE_LIMIT
+from .llm import failure_key
 from .postgres import PostgresWorkspace, UserDatabases
 from .storage import MAX_INPUT, EXTENSIONS, ROOT, LocalWorkspace
 from .texts import ACTIONS, BUTTONS, PROCESSING, TOOLS, bot_language, language, text as t
@@ -276,12 +276,12 @@ def build_app(settings):
                     sent = await message.reply_document(stream, filename=ws.label(file_id),
                                                         read_timeout=120, write_timeout=120)
                 ws.link_delivery(file_id, sent.message_id)
-        except RATE_LIMIT:
-            await message.reply_text(t('rate_limit', lang))
         except Exception as exc:
-            # The type is enough to debug; the message may contain user data.
-            logging.getLogger('fileai').error('Request failed: %s', type(exc).__name__)
-            await message.reply_text(t('failed', lang))
+            # Only safe metadata: provider messages can include credentials or user data.
+            status_code = getattr(exc, 'status_code', None)
+            logging.getLogger('fileai').error('Request failed: %s (HTTP %s)', type(exc).__name__,
+                                              status_code if isinstance(status_code, int) else 'n/a')
+            await message.reply_text(t(failure_key(exc), lang))
         finally:
             with suppress(Exception):
                 await status.delete()
