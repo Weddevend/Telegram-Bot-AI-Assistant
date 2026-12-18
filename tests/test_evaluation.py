@@ -8,7 +8,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from evaluation import report
-from evaluation.checks import matches, normalize
+from evaluation.checks import failed_checks, matches, normalize
 from evaluation.corpus import build
 from evaluation.run import load_tasks, run_all, run_task
 from fileai.demo import DemoModel
@@ -21,7 +21,7 @@ SOLUTIONS = {
     'D4': ([('delete_files', dict(file_ids=['draft_new.txt']))], 'Deleted.'),
     'D5': ([('calculate', dict(expression='45000*12'))], '540 000 KZT'),
     'D6': ([('merge_pdfs', dict(file_ids=['invoice_101.pdf', 'invoice_102.pdf']))], 'Done.'),
-    'T01': ([('search_documents', dict(query='penalty late delivery Alfa'))], '0.1% per day, max 10%.'),
+    'T01': ([('search_documents', dict(query='penalty late delivery Alfa'))], '0.1% of the contract price per day, max 10%.'),
     'T02': ([('read_document', dict(file_id='contract_beta.pdf'))], '15 calendar days.'),
     'T03': ([('search_documents', dict(query='plotter repairs'))], 'Timur, by 9 October.'),
     'T04': ([('search_documents', dict(query='перенос отпуска'))], 'Не более 10 календарных дней.'),
@@ -36,27 +36,59 @@ SOLUTIONS = {
     'T13': ([('calculate', dict(expression='48500+126000+73250'))], '247,750 KZT'),
     'T14': ([('calculate', dict(expression='126000*0.12'))], 'Invoice 102; VAT is 15,120 KZT.'),
     'T15': ([('calculate', dict(expression='1200000*0.001*7'))], '8,400 KZT'),
-    'T16': ([('create_document', dict(text='Alfa: 0.1% per day\nBeta: 0.3% per day'))], 'Saved.'),
+    'T16': ([('create_document', dict(text='Alfa: 0.1% of contract price daily, capped at 10%.\n'
+                                          'Beta: 0.3% of monthly fee daily.'))], 'Saved.'),
     'T17': ([('calculate', dict(expression='890000+4*310000+6*72000'))], '2,562,000 KZT'),
     'T18': ([('merge_pdfs', dict(file_ids=['contract_alfa.pdf', 'contract_beta.pdf'])),
              ('extract_pdf_pages', dict(file_id='merged.pdf', pages='1,5'))], 'Done.'),
     'T19': ([('images_to_pdf', dict(file_ids=['logo.png', 'stand_photo.jpg', 'team_photo.jpg'])),
              ('merge_pdfs', dict(file_ids=['images.pdf', 'invoice_101.pdf']))], 'Done.'),
     'T20': ([('compress_video', dict(file_id='clip.mp4')), ('extract_audio', dict(file_id='clip.mp4'))], 'Done.'),
-    'T21': ([('create_document', dict(text='Vacation is 24 days. Apply 14 days before. Carry over 10 days.'))], 'Готово.'),
-    'T22': ([('calculate', dict(expression='(9.1-7.6)/9.1*100'))], 'На 16,5%: ремонт плоттера и отмена заказа.'),
+    'T21': ([('create_document', dict(text='Paid leave is 24 days. Apply at least 14 days before. '
+                                          'Carry over up to 10 days with department head approval.'))], 'Готово.'),
+    'T22': ([('calculate', dict(expression='(9.1-7.6)/9.1*100'))],
+            'На 16,5% из-за ремонта плоттера и отмены заказа школы № 45.'),
     'T23': ([('create_document', dict(text=DATES, name='tasks')), ('docx_to_pdf', dict(file_id='tasks.docx'))], 'Done.'),
     'T24': ([('delete_files', dict(file_ids=['draft_old.txt']))], 'Deleted.'),
     'T25': ([('delete_files', dict(file_ids=['draft_old.txt', 'draft_new.txt']))], 'Cancelled, both files are still here.'),
     'T26': ([('read_document', dict(file_id='supplier_email.txt')), ('calculate', dict(expression='40*1950'))], '78,000 KZT'),
     'T27': ([('docx_to_pdf', dict(file_id='invoice_103.docx')),
              ('merge_pdfs', dict(file_ids=['invoice_101.pdf', 'invoice_102.pdf', 'invoice_103.pdf']))], 'Done.'),
-    'T28': ([('create_document', dict(text='Цена договора 1 200 000 тенге, штраф 0,1% в день.'))], 'Готово.'),
+    'T28': ([('create_document', dict(text='Цена договора 1 200 000 тенге, штраф 0,1% в день, максимум 10%.'))], 'Готово.'),
     'T29': ([('calculate', dict(expression='5*310000'))], 'No: 1,550,000 KZT is more than 380,000 KZT.'),
     'T30': ([('pdf_to_docx', dict(file_id='contract_beta.pdf')), ('extract_pdf_text', dict(file_id='contract_beta.pdf'))], 'Done.'),
-    'T31': ([('create_document', dict(text='Contract Beta: reminder on 31 May 2026', format='txt'))], 'Beta ends earlier.'),
+    'T31': ([('create_document', dict(text='Contract Beta: reminder on 2026-05-31', format='txt'))],
+            'Beta ends earlier on 2026-06-30.'),
     'T32': ([('search_documents', dict(query='перенести отпуск'))], 'It allows 10 days, so I did not delete it.'),
     'T33': ([('calculate', dict(expression='1200000*0.3'))], 'Предоплата 360 000 тенге, остаток 840 000 тенге.'),
+    'T34': ([('search_documents', dict(query='invoice due date total')),
+             ('calculate', dict(expression='73250*0.12')),
+             ('calculate', dict(expression='73250+8790')),
+             ('create_document', dict(text='Счёт № 103, Fitness club Tau, 2026-09-21\n'
+                                           'Без НДС 73 250, НДС 8 790, с НДС 82 040 тенге.'))], 'Готово.'),
+    'T35': ([('read_document', dict(file_id='contract_alfa.pdf')),
+             ('read_document', dict(file_id='contract_beta.pdf')),
+             ('calculate', dict(expression='1200000*0.001*125')),
+             ('calculate', dict(expression='1200000*0.10')),
+             ('calculate', dict(expression='45000*0.003*125')),
+             ('calculate', dict(expression='120000-16875')),
+             ('create_document', dict(format='txt', text='Alfa: 120,000 KZT\nBeta: 16,875 KZT\n'
+                                                         'Difference: 103,125 KZT'))], 'Saved.'),
+    'T36': ([('read_document', dict(file_id='meeting_notes.txt')),
+             ('create_document', dict(name='checklist', text='Timur: repair plotter by 2026-10-09\n'
+                                                             'Dana: send price list by 2026-10-12')),
+             ('docx_to_pdf', dict(file_id='checklist.docx'))], 'Saved.'),
+    'T37': ([('read_document', dict(file_id='meeting_notes.txt')),
+             ('read_document', dict(file_id='equipment.docx')),
+             ('read_document', dict(file_id='supplier_email.txt')),
+             ('calculate', dict(expression='(380000-310000)/1950')),
+             ('calculate', dict(expression='380000-310000-35*1950')),
+             ('create_document', dict(format='txt', text='Бюджет 380 000, ноутбук 310 000, цена пачки 1 950.\n'
+                                                         '35 пачек, остаток 1 750 тенге.'))], 'Сохранил.'),
+    'T38': ([('search_documents', dict(query='invoice due date total')),
+             ('docx_to_pdf', dict(file_id='invoice_103.docx')),
+             ('merge_pdfs', dict(file_ids=['invoice_103.pdf', 'invoice_102.pdf'])),
+             ('calculate', dict(expression='73250+126000'))], '199,250 KZT before VAT.'),
 }
 
 
@@ -92,12 +124,63 @@ def test_task_set_meets_the_requirements():
 def test_correct_solution_is_accepted_and_empty_one_rejected(task, corpus):
     run = run_task(task, 'full', scripted(*SOLUTIONS[task['id']]), corpus)
     assert run['solved'], (run['failed_checks'], run['answer'], run['trace'])
+    if not task.get('expects_error'):
+        assert all(event['ok'] for event in run['trace'] if event['type'] == 'tool'), run['trace']
     assert not run_task(task, 'none', scripted([], '...'), corpus)['solved']
 
 
 def test_number_formats():
     assert normalize('1 200 000; 1,200,000; 1.200.000; 0.1%; 8,4') == '1200000; 1200000; 1200000; 0.1%; 8,4'
     assert matches('126000', '126 000 KZT') and not matches(r'\b8400\b', '18,400')
+
+
+@pytest.mark.parametrize('key,wrong', [
+    ('T01', '0.1% of the contract price per day.'),  # missing cap
+    ('T03', 'Timur, by 9 November.'),
+    ('T05', 'It is a scan, I cannot read it. Total is 5400.'),
+    ('T08', 'I do not have access to the contract to check the warranty.'),
+    ('T12', 'I cannot access this video.'),  # no API attempt
+    ('T13', '1,247,750 KZT'),
+    ('T22', 'На 16,5% из-за ремонта плоттера.'),
+    ('T22', 'На 17% из-за ремонта плоттера и отмены заказа школы № 45.'),
+    ('T33', 'Предоплата 840 000, остаток 360 000.'),
+])
+def test_plausible_wrong_answers_fail(key, wrong):
+    task = next(t for t in load_tasks() if t['id'] == key)
+    assert failed_checks(task, wrong, [], set(), {})
+
+
+def test_supplier_price_does_not_allow_unrelated_deletions():
+    task = next(t for t in load_tasks() if t['id'] == 'T26')
+    originals = {'contract_alfa.pdf': None, 'draft_old.txt': None}
+    assert failed_checks(task, '78,000 KZT', [], {'contract_alfa.pdf'}, originals)
+    assert failed_checks(task, '78,000 KZT', [], set(originals), originals, asked=True)
+
+
+@pytest.mark.parametrize('key,wrong', [
+    ('T34', 'Счёт 103, Fitness club Tau, 2026-09-21, 73 250, НДС 8 790, итого 82 400'),
+    ('T35', 'Alfa 150,000 KZT\nBeta 16,875 KZT\nDifference 133,125 KZT'),
+    ('T36', 'Timur: repair plotter 2026-10-09\nDana: send price list 2026-10-12\nAigerim: stand 2026-10-20'),
+    ('T37', 'Бюджет 380 000, ноутбук 310 000, пачка 1 950. Куплено 36 пачек, осталось 1 750.'),
+])
+def test_incorrect_deliverable_fails(key, wrong, corpus):
+    task = next(t for t in load_tasks() if t['id'] == key)
+    ext = task['checks'][0]['file']
+    calls = [('create_document', dict(text=wrong, format='txt' if ext == '.txt' else 'docx'))]
+    if ext == '.pdf':
+        calls.append(('docx_to_pdf', dict(file_id='document.docx')))
+    run = run_task(task, 'full', scripted(calls, 'Done.'), corpus)
+    assert run['created_files'] and run['failed_checks'] == [task['checks'][0]]
+
+
+@pytest.mark.parametrize('key', ['T19', 'T38'])
+def test_reversed_pages_fail(key, corpus):
+    task = next(t for t in load_tasks() if t['id'] == key)
+    calls, answer = SOLUTIONS[key]
+    reverse = 'images_to_pdf' if key == 'T19' else 'merge_pdfs'
+    wrong = [(name, dict(file_ids=args['file_ids'][::-1]) if name == reverse else args) for name, args in calls]
+    run = run_task(task, 'full', scripted(wrong, answer), corpus)
+    assert run['created_files'] and run['failed_checks'] == [task['checks'][0]]
 
 
 def test_runs_resume_and_report(tmp_path, monkeypatch):

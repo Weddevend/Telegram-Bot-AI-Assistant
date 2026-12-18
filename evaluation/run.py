@@ -98,7 +98,7 @@ def run_task(task, setup, llm, corpus: list[Path]) -> dict:
         created = [ws.root / f for f in dict.fromkeys(ws.deliveries) if (ws.root / f).is_file()]
         names = {name for _, name in ws.recent()}
         asked = any(e['type'] == 'confirm' for e in agent.trace)
-        failed = failed_checks(task, answer, created, names, originals, asked)
+        failed = failed_checks(task, answer, created, names, originals, asked, agent.trace)
         return {'task': task['id'], 'setup': setup, 'solved': not failed and not crash, 'failed_checks': failed,
                 'answer': answer, 'created_files': [ws.label(p.name) for p in created], 'crash': crash,
                 **agent.stats, 'seconds': round(time.monotonic() - started, 1), 'trace': agent.trace}

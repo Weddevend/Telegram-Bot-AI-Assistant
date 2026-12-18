@@ -40,6 +40,7 @@ graph LR
 | `fileai/agent.py`, `prompts.py` | the graph, its limits and trace; all prompts |
 | `fileai/llm.py` | Gemini, Claude, OpenRouter or another OpenAI-compatible API |
 | `fileai/tools.py`, `documents.py` | the tools; reading and BM25 search |
+| `fileai/background.py`, `watermarks.py` | background and watermark removal |
 | `fileai/bot.py`, `texts.py` | Telegram handlers; messages and buttons in two languages |
 | `fileai/storage.py`, `postgres.py` | file IDs, names and limits; PostgreSQL storage |
 | `evaluation/` | documents, tasks, checks, runs, report and the notebook |
@@ -51,7 +52,7 @@ graph LR
 | At least 4 tools, 2 written by us | 23 tools; own document search, calculator, database listing, external API |
 | A branch or loop | `confirm` branch, `review` loop |
 | Tool errors do not crash the agent | `_tools` in `agent.py`, tests in `tests/test_graph.py` |
-| 20 test tasks, half with 2+ tools | `evaluation/tasks.json`: 33 test tasks, 18 with 2+ tools, and 6 development tasks |
+| 20 test tasks, half with 2+ tools | `evaluation/tasks.json` has 38 test tasks, 23 requiring 2+ tool calls, and 6 development tasks |
 | Baseline, agent without the loop, full agent | `python -m evaluation.run`, setups `none`, `simple`, `full` |
 | Solved tasks, steps, LLM calls | `results_table` in `evaluation/report.py` |
 | Traces of 3 tasks, 20 errors in groups, conclusions | sections 6-8 of `evaluation/final_project.ipynb`, **after a run with a real model** |
@@ -130,6 +131,7 @@ Whisper and rembg download their models on first use. Only one process can use a
 - Files live for 24 hours (checked on requests and at startup), 500 MB per user. Telegram limits: 20 MB in, 49 MB out.
 - The model never sees paths. Tools accept only file IDs or names of the same user. Commands run without a shell.
 - No OCR: the bot says that a scan has no text. Encrypted PDFs and DOCX files with external links are rejected.
+- Background removal uses BiRefNet-lite when about 8.5 GB of memory is free and ISNet otherwise (`BACKGROUND_MODEL=best` or `light` overrides this). Thin hair and transparent objects can still be imperfect.
 - Watermark removal is for your own images. It finds only text marks and can leave traces.
 - YouTube: single public videos up to 30 minutes, no DRM or login bypass. Download only what the rights holder allows.
 - LangSmith tracing is off by default. When on, the bot sends only status and duration.

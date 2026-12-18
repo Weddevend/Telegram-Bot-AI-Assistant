@@ -8,6 +8,7 @@ import pandas as pd
 from .run import MODES, NAMES, RESULTS, load_runs, load_tasks
 
 GROUPS = {'answer': 'Wrong or missing fact in the answer', 'not_answer': 'Unsupported claim in the answer',
+          'kept_originals': 'Unwanted deletion', 'tool': 'Missing or incorrect tool call',
           'file': 'Requested file is missing or wrong', 'no_new_files': 'Unwanted action',
           'exists': 'Unwanted action', 'asked': 'Unwanted action', 'deleted': 'Requested action was not done'}
 
