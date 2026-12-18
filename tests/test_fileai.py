@@ -336,3 +336,18 @@ def test_failed_cleanup_does_not_report_success(monkeypatch):
     assert 'Удалено файлов: 3' in message.reply_text.await_args.args[0]
     agent.history.clear.assert_called_once()
     agent.run.assert_not_called()
+
+
+@pytest.mark.parametrize('left, words', [(0, 'EMPTY'), (12, 'MODEL IS BUSY')])
+def test_rate_limit_explanation(monkeypatch, left, words):
+    import httpx
+    from fileai.doctor import explain_rate_limit
+    monkeypatch.delenv('LLM_BASE_URL', raising=False)
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'secret-key')
+    quota = {'used': 50 - left, 'limit': 50, 'remaining': left}
+    monkeypatch.setattr(httpx, 'get', lambda url, **kwargs: httpx.Response(
+        200, json={'data': {'free_model_daily_requests': quota}}, request=httpx.Request('GET', url)))
+    message = explain_rate_limit(RuntimeError())
+    assert words in message and 'secret-key' not in message
+    monkeypatch.setattr(httpx, 'get', lambda url, **kwargs: 1 / 0)
+    assert 'Could not read' in explain_rate_limit(RuntimeError())

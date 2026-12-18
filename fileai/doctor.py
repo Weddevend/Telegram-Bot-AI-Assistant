@@ -7,6 +7,28 @@ import sys
 from .storage import find_soffice
 
 
+def explain_rate_limit(exc=None) -> str:
+    """Tell an empty daily quota from a busy model. Asking OpenRouter about the key is free."""
+    import httpx
+    from .agent import OPENROUTER
+    if (os.getenv('LLM_BASE_URL') or OPENROUTER) != OPENROUTER:
+        return 'Rate limit of your provider.'
+    try:
+        response = httpx.get(OPENROUTER + '/key', timeout=20,
+                             headers={'Authorization': 'Bearer ' + os.getenv('OPENROUTER_API_KEY', '').strip()})
+        response.raise_for_status()
+        quota = response.json()['data']['free_model_daily_requests']
+        used, limit, left = quota['used'], quota['limit'], quota['remaining']
+    except Exception:
+        return 'Could not read the quota from OpenRouter.'
+    line = f'Free requests today: {used} of {limit} used, {left} left.'
+    if left <= 0:
+        return line + ' The daily quota is EMPTY; it is counted per UTC day, so try after 00:00 UTC.'
+    if exc is None:
+        return line
+    return line + ' The quota is fine: the MODEL IS BUSY or you sent over 20 requests in a minute. Try another model.'
+
+
 def check_llm(model=None):
     """Does the model answer, how fast, and does it call tools? Costs one request."""
     import time
@@ -34,10 +56,14 @@ def check_llm(model=None):
     except Exception as exc:
         status = getattr(exc, 'status_code', None)
         hint = {401: 'the key is wrong', 402: 'not enough credits', 404: 'this model does not exist or has no tool support',
-                429: 'a rate limit: the daily limit is used up or the model is busy'}.get(status, 'no answer from the model')
+                429: 'a rate limit'}.get(status, 'no answer from the model')
         print(f'FAILED after {time.monotonic() - started:.0f}s: {type(exc).__name__}, HTTP {status}: {hint}.')
+        if status == 429:
+            print(explain_rate_limit(exc))
         return
     print(f'OK in {time.monotonic() - started:.0f}s, tool call:', 'yes' if answer.tool_calls else 'NO, choose another model')
+    if model.endswith(':free'):
+        print(explain_rate_limit())
 
 
 def main():

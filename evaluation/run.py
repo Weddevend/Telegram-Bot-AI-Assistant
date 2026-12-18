@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 from openai import APIConnectionError, AuthenticationError, PermissionDeniedError, RateLimitError
 
 from fileai.agent import MODES, FileAgent, make_llm
+from fileai.doctor import explain_rate_limit
 from fileai.storage import ROOT, Workspace
 
 from .checks import failed_checks
@@ -105,6 +106,8 @@ def run_all(llm, model: str, split='test', setups=MODES, repeats=1, limit=None, 
             except STOP as exc:
                 print(f'\nStopped: {type(exc).__name__}. {number - 1} new runs are saved. '
                       'Run the same command later to continue.')
+                if isinstance(exc, RateLimitError) or 'RateLimit' in str(exc):
+                    print(explain_rate_limit(exc))
                 return False
             with path.open('a', encoding='utf-8') as stream:
                 stream.write(json.dumps({'model': model, 'repeat': repeat, **record}, ensure_ascii=False) + '\n')
