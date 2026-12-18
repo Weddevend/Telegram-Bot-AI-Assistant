@@ -274,7 +274,7 @@ def build_app(settings):
             status_code = getattr(exc, 'status_code', None)
             logging.getLogger('fileai').error('Request failed: %s (HTTP %s)', type(exc).__name__,
                                               status_code if isinstance(status_code, int) else 'n/a')
-            await message.reply_text(t(failure_key(exc), lang))
+            await message.reply_text(t(failure_key(exc)))
         finally:
             with suppress(Exception):
                 await status.delete()
