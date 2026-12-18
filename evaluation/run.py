@@ -7,6 +7,7 @@ Finished runs are kept, so after a rate limit the same command continues where i
 """
 import argparse
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -97,16 +98,18 @@ def run_all(llm, model: str, split='test', setups=MODES, repeats=1, limit=None, 
     with tempfile.TemporaryDirectory() as folder:
         corpus = build(Path(folder)) if todo else []
         for number, (task, setup, repeat) in enumerate(todo, 1):
+            if not quiet:
+                print(f"{number}/{len(todo)} {task['id']} {setup:6} ", end='', flush=True)
             try:
                 record = run_task(task, setup, llm, corpus)
             except STOP as exc:
-                print(f'Stopped: {type(exc).__name__}. {number - 1} new runs are saved. '
+                print(f'\nStopped: {type(exc).__name__}. {number - 1} new runs are saved. '
                       'Run the same command later to continue.')
                 return False
             with path.open('a', encoding='utf-8') as stream:
                 stream.write(json.dumps({'model': model, 'repeat': repeat, **record}, ensure_ascii=False) + '\n')
             if not quiet:
-                print(f"{number}/{len(todo)} {task['id']} {setup:6} {'solved' if record['solved'] else 'FAILED':6} "
+                print(f"{'solved' if record['solved'] else 'FAILED':6} "
                       f"steps={record['steps']} llm={record['llm_calls']} {record['seconds']}s", flush=True)
     return True
 
@@ -121,6 +124,10 @@ def connect(model=None):
         raise SystemExit('Set OPENROUTER_API_KEY and MODEL_NAME in .env or in Colab secrets.')
     if model.endswith(':free'):
         os.environ.setdefault('LLM_RPM', '18')
+    # Show "Retrying request ..." lines: a free model can be slow or busy, and silence looks like a hang.
+    logging.basicConfig(level=logging.WARNING, format='   [%(message)s]')
+    logging.getLogger('openai._base_client').setLevel(logging.INFO)
+    logging.getLogger('httpx').setLevel(logging.WARNING)
     return make_llm(SimpleNamespace(model=model, api_key=key)), model
 
 

@@ -7,10 +7,48 @@ import sys
 from .storage import find_soffice
 
 
+def check_llm(model=None):
+    """Does the model answer, how fast, and does it call tools? Costs one request."""
+    import time
+    from types import SimpleNamespace
+    from dotenv import load_dotenv
+    from langchain_core.tools import tool
+    from .agent import make_llm
+    from .storage import ROOT
+    load_dotenv(ROOT / '.env')
+    model = model or os.getenv('MODEL_NAME', '').strip()
+    key = os.getenv('OPENROUTER_API_KEY', '').strip()
+    if not model or not key:
+        raise SystemExit('Set OPENROUTER_API_KEY and MODEL_NAME in .env.')
+
+    @tool
+    def calculate(expression: str) -> str:
+        """Exact arithmetic."""
+        return expression
+
+    print('Model:', model, '- waiting up to 60 seconds...', flush=True)
+    llm = make_llm(SimpleNamespace(model=model, api_key=key), timeout=60, max_retries=0)
+    started = time.monotonic()
+    try:
+        answer = llm.bind_tools([calculate]).invoke('Use the tool to compute 48500+73250.')
+    except Exception as exc:
+        status = getattr(exc, 'status_code', None)
+        hint = {401: 'the key is wrong', 402: 'not enough credits', 404: 'this model does not exist or has no tool support',
+                429: 'a rate limit: the daily limit is used up or the model is busy'}.get(status, 'no answer from the model')
+        print(f'FAILED after {time.monotonic() - started:.0f}s: {type(exc).__name__}, HTTP {status}: {hint}.')
+        return
+    print(f'OK in {time.monotonic() - started:.0f}s, tool call:', 'yes' if answer.tool_calls else 'NO, choose another model')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--online', action='store_true', help='Check public OpenRouter model catalog and YouTube oEmbed')
+    parser.add_argument('--llm', action='store_true', help='Send one small tool request to MODEL_NAME and show the time')
+    parser.add_argument('--model', help='With --llm: test this model instead of MODEL_NAME')
     args = parser.parse_args()
+    if args.llm:
+        check_llm(args.model)
+        return
     print('Python:', sys.version.split()[0], '(recommended: 3.11 or 3.12)')
     for module in ['langgraph', 'langchain_openai', 'telegram', 'PIL', 'pymupdf', 'pdf2docx', 'img2pdf', 'cv2', 'rembg', 'whisper', 'yt_dlp']:
         print(module + ':', 'available' if importlib.util.find_spec(module) else 'MISSING')
