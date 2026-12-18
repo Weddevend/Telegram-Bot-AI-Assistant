@@ -12,6 +12,7 @@ class Settings:
     model: str
     user_id: int | None
     tracing: bool
+    storage: str = 'postgres'
 
     @classmethod
     def load(cls):
@@ -28,4 +29,7 @@ class Settings:
         values = [os.getenv(k, '').strip() for k in ('TELEGRAM_BOT_TOKEN', 'OPENROUTER_API_KEY', 'MODEL_NAME')]
         if not all(values):
             raise ValueError('Set TELEGRAM_BOT_TOKEN, OPENROUTER_API_KEY and MODEL_NAME in .env.')
-        return cls(*values, int(uid) if uid else None, tracing)
+        storage = os.getenv('STORAGE', '').strip().lower() or 'postgres'
+        if storage not in {'postgres', 'local'}:
+            raise ValueError('STORAGE must be postgres or local.')
+        return cls(*values, int(uid) if uid else None, tracing, storage)

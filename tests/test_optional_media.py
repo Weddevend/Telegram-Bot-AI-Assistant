@@ -3,11 +3,10 @@ import importlib.util
 import json
 import shutil
 import subprocess
-from pathlib import Path
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
-from fileai.storage import Workspace
+from fileai.storage import Workspace, find_soffice
 from fileai.tools import build_tools
 
 
@@ -18,7 +17,7 @@ def toolset(tmp_path):
 
 
 def test_docx_to_pdf_real(tmp_path):
-    if not (shutil.which('soffice') or Path('/Applications/LibreOffice.app/Contents/MacOS/soffice').exists()):
+    if not find_soffice():
         pytest.skip('LibreOffice missing')
     from docx import Document
     import pymupdf

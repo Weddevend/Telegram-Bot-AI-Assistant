@@ -4,7 +4,7 @@ import importlib.util
 import os
 import shutil
 import sys
-from pathlib import Path
+from .storage import find_soffice
 
 
 def main():
@@ -12,11 +12,11 @@ def main():
     parser.add_argument('--online', action='store_true', help='Check public OpenRouter model catalog and YouTube oEmbed')
     args = parser.parse_args()
     print('Python:', sys.version.split()[0], '(recommended: 3.11 or 3.12)')
-    for module in ['langchain_classic', 'langchain_openai', 'telegram', 'PIL', 'pymupdf', 'pdf2docx', 'img2pdf', 'cv2', 'rembg', 'whisper', 'yt_dlp']:
+    for module in ['langgraph', 'langchain_openai', 'telegram', 'PIL', 'pymupdf', 'pdf2docx', 'img2pdf', 'cv2', 'rembg', 'whisper', 'yt_dlp']:
         print(module + ':', 'available' if importlib.util.find_spec(module) else 'MISSING')
     for exe in ['ffmpeg', 'ffprobe', 'deno']:
         print(exe + ':', 'available' if shutil.which(exe) else 'MISSING')
-    print('LibreOffice:', 'available' if shutil.which('soffice') or Path('/Applications/LibreOffice.app/Contents/MacOS/soffice').exists() else 'MISSING')
+    print('LibreOffice:', 'available' if find_soffice() else 'MISSING')
     if args.online:
         import httpx
         from dotenv import load_dotenv

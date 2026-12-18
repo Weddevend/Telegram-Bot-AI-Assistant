@@ -32,6 +32,7 @@ def main():
         AIMessage(content='', tool_calls=[{'name':'summarize_text','args':{'text':'Solar panels turn sunlight into electricity.'},'id':'demo1','type':'tool_call'}]),
         AIMessage(content='Solar panels generate electricity from sunlight.'),
         AIMessage(content='The summary has been saved.'),
+        AIMessage(content='PASS'),  # the self-check of the first answer
         AIMessage(content='The previous topic was solar energy.')])
     if args.live:
         from types import SimpleNamespace
