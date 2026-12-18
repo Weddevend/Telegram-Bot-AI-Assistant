@@ -106,8 +106,8 @@ def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatc
     agents = {}
     original = bot.FileAgent
 
-    def make_agent(ws, llm):
-        agents[ws.owner] = original(ws, llm)
+    def make_agent(ws, llm, **kwargs):
+        agents[ws.owner] = original(ws, llm, **kwargs)
         return agents[ws.owner]
 
     monkeypatch.setattr(bot, 'FileAgent', make_agent)

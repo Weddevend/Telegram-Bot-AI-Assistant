@@ -1,4 +1,9 @@
-"""Bot messages. Russian by default, English when the Telegram app language is English."""
+"""Bot messages in Russian and English.
+
+BOT_LANGUAGE in .env: en (default) = everything in English, ru = messages in Russian,
+auto = messages follow the language of the Telegram app and answers follow the user.
+"""
+import os
 
 TEXTS = {
     'start': (
@@ -85,8 +90,18 @@ BUTTONS = {
 }
 
 
+def bot_language() -> str:
+    choice = os.getenv('BOT_LANGUAGE', '').strip().lower() or 'en'
+    if choice not in {'en', 'ru', 'auto'}:
+        raise ValueError('BOT_LANGUAGE must be en, ru or auto.')
+    return choice
+
+
 def language(user) -> int:
     """Column of the tables above: 0 is Russian, 1 is English."""
+    choice = bot_language()
+    if choice != 'auto':
+        return int(choice == 'en')
     return int(str(getattr(user, 'language_code', None) or 'ru').startswith('en'))
 
 

@@ -41,7 +41,7 @@ graph LR
 | `fileai/llm.py` | Gemini, Claude, OpenRouter or another OpenAI-compatible API |
 | `fileai/tools.py`, `documents.py` | the tools; reading and BM25 search |
 | `fileai/background.py`, `watermarks.py` | background and watermark removal |
-| `fileai/bot.py`, `texts.py` | Telegram handlers; messages and buttons in two languages |
+| `fileai/bot.py`, `texts.py` | Telegram handlers; messages and buttons |
 | `fileai/storage.py`, `postgres.py` | file IDs, names and limits; PostgreSQL storage |
 | `evaluation/` | documents, tasks, checks, runs, report and the notebook |
 
@@ -106,6 +106,7 @@ Fill in `.env`:
 - `MODEL_NAME` and one key. The name decides the provider: `gemini-...` uses `GEMINI_API_KEY`, `claude-...` uses `ANTHROPIC_API_KEY`, names with a slash use `OPENROUTER_API_KEY`. The model must support tools. For another OpenAI-compatible provider set `LLM_BASE_URL` too.
 - `TELEGRAM_BOT_TOKEN`: from BotFather.
 - `ALLOWED_TELEGRAM_USER_ID`: your numeric ID for private use. Blank opens the bot to everyone in private chats.
+- `BOT_LANGUAGE`: `en` (default) answers in English even to Russian requests, `auto` follows the user. The evaluation always uses `auto`, because some tasks are in Russian.
 - `STORAGE=local` keeps files in `storage/` and needs no database. `STORAGE=postgres` (default) uses `DATABASE_URL`; its role needs `CREATEDB`, because each user gets a separate database.
 
 ```bash
@@ -121,7 +122,7 @@ Whisper and rembg download their models on first use. Only one process can use a
 1. Send a file. Press a button under it or write the task in your own words.
 2. Several photos or files can be sent as one album with a caption.
 3. Reply to an older file to work with it. `/files` lists stored files; tools accept names as well as IDs.
-4. Deleting files from a chat request always needs a button press (or the word "да" / "yes"). A new request cancels the question.
+4. Deleting files from a chat request always needs a button press (or the word "yes" / "да"). A new request cancels the question.
 5. `/reset` or "очисти БД" deletes all your files and the chat memory at once, without the LLM.
 
 ## Privacy and limits

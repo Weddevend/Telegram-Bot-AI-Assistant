@@ -26,7 +26,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 
 from .llm import RATE_LIMIT, make_llm  # noqa: F401  (make_llm is imported from here)
-from .prompts import FEEDBACK, FILES, NO_TOOLS, REVIEW, SYSTEM
+from .prompts import ENGLISH, FEEDBACK, FILES, NO_TOOLS, REVIEW, SYSTEM
 from .storage import ToolError
 from .tools import NEEDS_CONFIRMATION, build_tools
 
@@ -36,6 +36,16 @@ MAX_REVISIONS = 2    # how many times the review may send the draft back
 MAX_SECONDS = 1100
 LIMIT_TEXT = {'ru': 'Не удалось закончить задачу за отведённое число шагов. Попробуй разбить её на части.',
               'en': 'I could not finish this within the step limit. Try splitting the task into parts.'}
+
+WATERMARK_TEXT = {
+    'ru': {'no_file': 'Пришли фото или видео для обработки.',
+           'wrong_file': 'Ответь на фото или видео, которое нужно обработать.',
+           'done': 'Готово, отправляю обработанный файл.',
+           'not_found': 'Не удалось автоматически распознать водяной знак. Исходный файл сохранён.'},
+    'en': {'no_file': 'Send a photo or video to process.',
+           'wrong_file': 'Reply to the photo or video that should be processed.',
+           'done': 'Done, sending the processed file.',
+           'not_found': 'The watermark could not be detected automatically. The original file is kept.'}}
 
 # Only short, standalone requests can skip the language model.
 WATERMARK_REQUEST = re.compile(
@@ -92,11 +102,13 @@ def text_of(message) -> str:
 
 
 class FileAgent:
-    def __init__(self, workspace, llm, mode='full'):
+    def __init__(self, workspace, llm, mode='full', english_only=False):
+        """english_only: answer in English whatever language the user writes in."""
         if mode not in MODES:
             raise ValueError(f'mode must be one of {MODES}')
         self.workspace = workspace
         self.mode = mode
+        self.english_only = english_only
         self.history = History()
         self.tools = {tool.name: tool for tool in build_tools(workspace, llm)}
         self.llm = llm
@@ -132,7 +144,7 @@ class FileAgent:
         if state['turns'] >= MAX_TURNS or time.monotonic() > self.deadline:
             self._log('limit', turns=state['turns'])
             return {'messages': [AIMessage(LIMIT_TEXT[self.language])], 'turns': state['turns'] + 1}
-        system = SYSTEM + (NO_TOOLS if self.mode == 'none' else '')
+        system = SYSTEM + (NO_TOOLS if self.mode == 'none' else '') + (ENGLISH if self.english_only else '')
         # Some APIs accept one system message only, and Claude rejects an empty assistant message.
         prompt = [SystemMessage(system + '\n' + FILES.format(files=self.files)), *self.past,
                   *[m for m in state['messages'] if not isinstance(m, AIMessage) or m.tool_calls or text_of(m)]]
@@ -245,7 +257,7 @@ class FileAgent:
         self.past = [type(m)(m.content[:12000]) for m in self.history.messages[-12:]]
         self.history.messages = self.history.messages[-12:]
         self.request, self.files = text, file_context
-        self.language = 'ru' if re.search('[а-яё]', text, re.I) else 'en'
+        self.language = 'ru' if re.search('[а-яё]', text, re.I) and not self.english_only else 'en'
         self.on_event = on_event
         self.trace, self.failed, self.counter = [], Counter(), LLMCounter()
         self.deadline = time.monotonic() + MAX_SECONDS
@@ -326,19 +338,20 @@ class FileAgent:
             self.on_event(kind, name)
 
     def _watermark(self, file_id):
+        texts = WATERMARK_TEXT[self.language]
         if not file_id:
-            return 'Пришли фото или видео для обработки.'
+            return texts['no_file']
         extension = Path(file_id).suffix
         if extension in {'.png', '.jpg', '.jpeg', '.webp'}:
             tool = self.tools['remove_image_watermark']
         elif extension in {'.mp4', '.mov', '.mkv', '.webm'}:
             tool = self.tools['remove_video_watermark']
         else:
-            return 'Ответь на фото или видео, которое нужно обработать.'
+            return texts['wrong_file']
         self._emit('tool', tool.name)
         result = json.loads(tool.invoke({'file_id': file_id}))
         if result['ok']:
-            return 'Готово, отправляю обработанный файл.'
+            return texts['done']
         if result['error'].startswith('Watermark'):
-            return 'Не удалось автоматически распознать водяной знак. Исходный файл сохранён.'
+            return texts['not_found']
         return result['error']

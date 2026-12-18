@@ -199,7 +199,7 @@ def test_captionless_upload_enters_memory(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, 'PostgresWorkspace', lambda dsn, owner: database)
     monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
     agent = SimpleNamespace(history=History())
-    monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm: agent)
+    monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm, **kwargs: agent)
     app=bot.build_app(SimpleNamespace(token='123:local-test', user_id=42, tracing=False))
     async def download(path):
         path.write_text('test')
@@ -233,7 +233,7 @@ def test_followup_passes_replied_file_to_agent(monkeypatch):
     agent.run.return_value = Reply('ok')
     monkeypatch.setattr(bot, 'PostgresWorkspace', lambda dsn, owner: database)
     monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
-    monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm: agent)
+    monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm, **kwargs: agent)
     app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False))
     message = SimpleNamespace(text='переделай файл', document=None, video=None, audio=None,
                               voice=None, photo=None, reply_text=AsyncMock(),
@@ -322,7 +322,7 @@ def test_failed_cleanup_does_not_report_success(monkeypatch):
     agent = MagicMock()
     monkeypatch.setattr(bot, 'PostgresWorkspace', lambda databases, owner: storage)
     monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
-    monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm: agent)
+    monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm, **kwargs: agent)
     app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False))
     message = SimpleNamespace(text='Очисти БД', reply_text=AsyncMock())
     update = SimpleNamespace(effective_user=SimpleNamespace(id=42),

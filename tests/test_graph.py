@@ -210,7 +210,7 @@ def chat(tmp_path, monkeypatch):
     def script(*responses):
         model.responses, model.i = list(responses), 0
 
-    async def send(text=None, file=None, caption=None, number=1, album=None, press=None, uid=5):
+    async def send(text=None, file=None, caption=None, number=1, album=None, press=None, uid=5, lang='en'):
         async def download(path):
             path.write_text(file[1], encoding='utf-8')
         remote = SimpleNamespace(download_to_drive=download)
@@ -218,7 +218,7 @@ def chat(tmp_path, monkeypatch):
         message = SimpleNamespace(message_id=number, text=text, caption=caption, document=media, video=None,
                                   audio=None, voice=None, photo=None, media_group_id=album,
                                   reply_text=reply_text, reply_document=reply_document)
-        user = SimpleNamespace(id=uid, language_code='en')
+        user = SimpleNamespace(id=uid, language_code=lang)
         query = press and SimpleNamespace(data=press, message=message, answer=AsyncMock())
         update = SimpleNamespace(effective_user=user, effective_chat=SimpleNamespace(type='private'),
                                  message=message, callback_query=query)
@@ -279,3 +279,49 @@ def test_model_failure_is_reported(chat):
         await chat.send(text='hello')
     asyncio.run(scenario())
     assert 'request failed' in chat.replies[-1][0]
+
+
+def test_missing_database_gives_a_short_hint(monkeypatch):
+    import fileai.bot as bot
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://someone:secret@127.0.0.1:1/fileai')
+    monkeypatch.setattr(bot, 'make_llm', lambda settings: DemoModel(responses=[]))
+    app = bot.build_app(SimpleNamespace(token='123:test', user_id=None, tracing=False))
+    with pytest.raises(SystemExit, match='STORAGE=local') as error:
+        asyncio.run(app.post_init(app))
+    assert 'secret' not in str(error.value) and 'someone' not in str(error.value)
+
+
+# --- English only (the default of the bot)
+
+def test_bot_answers_in_english_to_russian_requests(chat, monkeypatch):
+    import re
+    monkeypatch.setenv('BOT_LANGUAGE', '')
+    prompts = []
+
+    async def scenario():
+        await chat.send(file=('notes.txt', 'Solar panels.'), lang='ru')
+        chat.script(say('Short.'), say('PASS'))
+        original = DemoModel._generate
+        monkeypatch.setattr(DemoModel, '_generate', lambda self, messages, *a, **k: (
+            prompts.append(messages[0].content), original(self, messages, *a, **k))[1])
+        await chat.send(text='сделай краткое содержание', lang='ru')
+        await chat.send(text='удали водяной знак', lang='ru')
+        await chat.send(text='очисти бд', lang='ru')
+        await chat.send(text='удали водяной знак', lang='ru')
+    asyncio.run(scenario())
+    assert 'Always answer in English' in prompts[0]
+    assert not [text for text, _ in chat.replies if re.search('[а-яё]', text, re.I)]
+    assert 'Files deleted: 1' in chat.replies[-3][0]
+
+
+def test_evaluation_agent_follows_the_language_of_the_request(ws):
+    agent = agent_for(ws, say('Привет'))
+    agent.invoke('Привет')
+    assert not agent.english_only and agent.language == 'ru'
+
+
+def test_wrong_language_setting_is_rejected(monkeypatch):
+    from fileai.texts import bot_language
+    monkeypatch.setenv('BOT_LANGUAGE', 'klingon')
+    with pytest.raises(ValueError, match='BOT_LANGUAGE'):
+        bot_language()

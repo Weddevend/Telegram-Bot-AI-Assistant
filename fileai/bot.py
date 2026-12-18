@@ -7,6 +7,7 @@ from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 from secrets import token_hex
+from psycopg import OperationalError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from .agent import FileAgent, make_llm
@@ -14,7 +15,7 @@ from .config import Settings
 from .llm import RATE_LIMIT
 from .postgres import PostgresWorkspace, UserDatabases
 from .storage import MAX_INPUT, EXTENSIONS, ROOT, LocalWorkspace
-from .texts import ACTIONS, BUTTONS, PROCESSING, TOOLS, language, text as t
+from .texts import ACTIONS, BUTTONS, PROCESSING, TOOLS, bot_language, language, text as t
 from .tracing import PrivateTrace
 
 ALBUM_DELAY = 2.0  # seconds to wait for the other files of a media group
@@ -67,10 +68,18 @@ def build_app(settings):
 
     async def initialize(application):
         if databases:
-            await asyncio.to_thread(databases.initialize)
+            try:
+                await asyncio.to_thread(databases.initialize)
+            except OperationalError:
+                # The original text can contain the address and user name of the database.
+                raise SystemExit(
+                    'Cannot connect to PostgreSQL. Either add the line STORAGE=local to .env (no database needed), '
+                    'or fix DATABASE_URL: postgresql://USER:PASSWORD@localhost:5432/fileai') from None
         with suppress(Exception):  # the command menu is cosmetic
             await application.bot.set_my_commands([
-                ('start', 'Что умеет бот'), ('files', 'Мои файлы'), ('reset', 'Удалить все мои данные')])
+                ('start', 'What the bot can do'), ('files', 'My files'), ('reset', 'Delete all my data')]
+                if bot_language() != 'ru' else
+                [('start', 'Что умеет бот'), ('files', 'Мои файлы'), ('reset', 'Удалить все мои данные')])
 
     # Different users are served in parallel; Session.lock keeps one user's requests in order.
     app = (Application.builder().token(settings.token).concurrent_updates(16)
@@ -84,7 +93,7 @@ def build_app(settings):
         else:
             ws = (LocalWorkspace(ROOT / 'storage' / str(sender_id)) if local
                   else PostgresWorkspace(databases, sender_id))
-            sessions[sender_id] = Session(ws, FileAgent(ws, llm))
+            sessions[sender_id] = Session(ws, FileAgent(ws, llm, english_only=bot_language() == 'en'))
             idle = [key for key, s in sessions.items() if not s.lock.locked() and key != sender_id]
             if len(sessions) > 64 and idle:
                 sessions.pop(idle[0])
@@ -319,6 +328,7 @@ def main():
     logging.getLogger('fileai').setLevel(logging.ERROR)
     try:
         settings = Settings.load()
+        bot_language()  # stop now if the value in .env is wrong
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     build_app(settings).run_polling(allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY],
