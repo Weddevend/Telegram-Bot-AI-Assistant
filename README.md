@@ -2,8 +2,8 @@
 
 INF 376 Natural Language Processing, final project, **track F (Agentic AI)**.
 
-Send the bot a file and say what to do, in Russian or English: "What is the late payment penalty in the
-contract?", "Add up the three invoices and save the total to Word", "Сожми видео". A LangGraph agent picks the
+Send a file and describe the task in English. For example, "What is the late payment penalty in the
+contract?", "Add up the three invoices and save the total to Word", "Compress the video". A LangGraph agent picks the
 tools, checks its own answer and asks before it deletes anything.
 
 ## How it works
@@ -55,22 +55,35 @@ graph LR
 | 20 test tasks, half with 2+ tools | `evaluation/tasks.json` has 38 test tasks, 23 requiring 2+ tool calls, and 6 development tasks |
 | Baseline, agent without the loop, full agent | `python -m evaluation.run`, setups `none`, `simple`, `full` |
 | Solved tasks, steps, LLM calls | `results_table` in `evaluation/report.py` |
-| Traces of 3 tasks, 20 errors in groups, conclusions | sections 6-8 of `evaluation/final_project.ipynb`, **after a run with a real model** |
-| Notebook with saved outputs | **to do:** run it with your key and save |
-| Presentation of up to 10 slides | **to do:** after the results are ready |
+| Three complete traces and grouped errors | Sections 4 and 5 of the notebook include one failed trace and an audit of 34 events on 15 tasks. |
+| Notebook with saved outputs | Open the notebook in the extracted project with a Python 3.12 kernel. |
+| Presentation | The defense package includes nine slides and speaker notes. |
 
 ## Evaluation
 
-The notebook `evaluation/final_project.ipynb` runs in Colab (keys from Secrets) or locally (keys from `.env`).
-The same from the command line:
+The current release includes 44 English tasks, 18 synthetic files and 40 optional diagnostic cases.
+The original benchmark included English and Russian inputs. Its recorded scores were 2/38, 36/38 and
+37/38. These historical results do not estimate the score of the English revision. In T21 the
+agent now writes an employee guide from an English leave policy. T28 requests an English summary.
+
+Install the notebook dependencies with `python -m pip install -r requirements-eval.txt jupyterlab`.
+Open `evaluation/final_project.ipynb` and use Run All to inspect the archived evidence offline.
+The optional live demo requires a provider key and incurs API charges.
+
+To collect new measurements with a configured model, use the command line.
 
 ```bash
 python -m evaluation.run --split dev     # while you change prompts
 python -m evaluation.run --split test    # once, at the end
+python -m evaluation.diagnostics --limit 40   # optional follow-up, after all three setups
 ```
 
-Every finished run is saved with its full trace in `evaluation/results/`. After a rate limit, the same command
-continues where it stopped; the interrupted run is not counted as a failure.
+Every finished run is saved with its full trace in `evaluation/results/english/`. After a rate limit, the same command
+continues where it stopped. An interrupted run does not count as a failure.
+
+The offline notebook reads `evaluation/results/historical.jsonl`, a summary of the 114 original runs.
+The three complete traces are in `evaluation/results/traces/`. The audit in `errors.csv` includes
+intermediate decisions and repeated reviews. Keep it separate from the number of failed tasks.
 
 One **step** is one tool call or one drafted answer, so the LLM without tools always makes 1 step. **LLM calls**
 include the self-check and the calls inside `summarize_text`.
@@ -106,7 +119,7 @@ Fill in `.env`:
 - `MODEL_NAME` and one key. The name decides the provider: `gemini-...` uses `GEMINI_API_KEY`, `claude-...` uses `ANTHROPIC_API_KEY`, names with a slash use `OPENROUTER_API_KEY`. The model must support tools. For another OpenAI-compatible provider set `LLM_BASE_URL` too.
 - `TELEGRAM_BOT_TOKEN`: from BotFather.
 - `ALLOWED_TELEGRAM_USER_ID`: your numeric ID for private use. Blank opens the bot to everyone in private chats.
-- `BOT_LANGUAGE`: `en` (default) answers in English even to Russian requests, `auto` follows the user. The evaluation always uses `auto`, because some tasks are in Russian.
+- The bot uses English for menus, replies, progress updates and generated summaries.
 - `STORAGE=local` keeps files in `storage/` and needs no database. `STORAGE=postgres` (default) uses `DATABASE_URL`; its role needs `CREATEDB`, because each user gets a separate database.
 
 ```bash
@@ -122,8 +135,8 @@ Whisper and rembg download their models on first use. Only one process can use a
 1. Send a file. Press a button under it or write the task in your own words.
 2. Several photos or files can be sent as one album with a caption.
 3. Reply to an older file to work with it. `/files` lists stored files; tools accept names as well as IDs.
-4. Deleting files from a chat request always needs a button press (or the word "yes" / "да"). A new request cancels the question.
-5. `/reset` or "очисти БД" deletes all your files and the chat memory at once, without the LLM.
+4. Deleting files from a chat request always needs a button press (or the word "yes"). A new request cancels the question.
+5. `/reset` or "clear my database" deletes all your files and the chat memory at once, without the LLM.
 
 ## Privacy and limits
 

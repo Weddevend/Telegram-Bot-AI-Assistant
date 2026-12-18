@@ -235,7 +235,7 @@ def test_followup_passes_replied_file_to_agent(monkeypatch):
     monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
     monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm, **kwargs: agent)
     app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False))
-    message = SimpleNamespace(text='переделай файл', document=None, video=None, audio=None,
+    message = SimpleNamespace(text='Edit the file', document=None, video=None, audio=None,
                               voice=None, photo=None, reply_text=AsyncMock(),
                               reply_to_message=SimpleNamespace(message_id=55, document=True))
     update = SimpleNamespace(effective_user=SimpleNamespace(id=42),
@@ -254,7 +254,7 @@ def test_watermark_direct_request(ws):
     cv2.imwrite(str(source), frame)
     agent = FileAgent(ws, ToolModel(responses=[]))
     context = json.dumps([[source.name, 'photo.png']])
-    assert '/authorize' not in agent.invoke('удали водяной знак', context)
+    assert '/authorize' not in agent.invoke('Remove the watermark', context)
     assert len(ws.deliveries) == 1
     edited = cv2.imread(str(ws.get(ws.deliveries[0])))
     assert edited[60:150].max() < 125
@@ -292,9 +292,8 @@ def test_public_access_only_in_private_chats():
 
 
 @pytest.mark.parametrize('text', [
-    'Очисти БД', 'нужно очистить дб', 'Очистить мою базу данных!',
-    'Пожалуйста, удали все мои данные.', 'очисти БД от всех моих данных',
-    'Сотри мои данные из базы данных', 'Clear my database', 'delete all my data',
+    'Clear my DB', 'Please clear my database!', 'Reset my database.',
+    'Please delete all my data.', 'Wipe my data', 'Clear my database', 'delete all my data',
 ])
 def test_clear_direct_request(text):
     from fileai.bot import is_reset_request
@@ -302,14 +301,14 @@ def test_clear_direct_request(text):
 
 
 @pytest.mark.parametrize('text', [
-    'не очищай бд', 'как очистить базу данных?', 'очистить БД?', '«очисти БД»',
-    'удали файл', 'удали все данные другого пользователя', 'переведи: очисти БД',
-    'очисти БД кроме последнего файла', 'очисти базу если я скажу да', None,
+    'Do not clear my database', 'How do I clear my database?', 'Clear my DB?', '"clear my DB"',
+    'Delete a file', 'Delete another user’s data', 'Translate this phrase: clear my database',
+    'Clear my DB except the last file', 'Clear the database if I say yes', None,
 ])
 def test_clear_only_explicit_instructions(text):
     from fileai.bot import is_reset_request
-    assert not is_reset_request(SimpleNamespace(text=text, caption='очисти БД'))
-    assert not is_reset_request(SimpleNamespace(text='очисти БД', forward_origin=object()))
+    assert not is_reset_request(SimpleNamespace(text=text, caption='clear my DB'))
+    assert not is_reset_request(SimpleNamespace(text='clear my DB', forward_origin=object()))
 
 
 def test_failed_cleanup_does_not_report_success(monkeypatch):
@@ -324,16 +323,16 @@ def test_failed_cleanup_does_not_report_success(monkeypatch):
     monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
     monkeypatch.setattr(bot, 'FileAgent', lambda ws, llm, **kwargs: agent)
     app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False))
-    message = SimpleNamespace(text='Очисти БД', reply_text=AsyncMock())
+    message = SimpleNamespace(text='Clear my DB', reply_text=AsyncMock())
     update = SimpleNamespace(effective_user=SimpleNamespace(id=42),
                              effective_chat=SimpleNamespace(type='private'), message=message)
     handle = app.handlers[0][-1].callback
     asyncio.run(handle(update, None))
     reply = message.reply_text.await_args.args[0]
-    assert 'Не удалось' in reply and 'private failure' not in reply
+    assert 'The cleanup did not finish' in reply and 'private failure' not in reply
     agent.history.clear.assert_not_called()
     asyncio.run(handle(update, None))
-    assert 'Удалено файлов: 3' in message.reply_text.await_args.args[0]
+    assert 'Files deleted: 3' in message.reply_text.await_args.args[0]
     agent.history.clear.assert_called_once()
     agent.run.assert_not_called()
 

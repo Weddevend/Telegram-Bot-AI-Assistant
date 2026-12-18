@@ -10,10 +10,7 @@ from .storage import ToolError
 READABLE = {'.pdf', '.docx', '.txt', '.vtt', '.srt'}
 MAX_CHARS = 2_000_000
 STOPWORDS = set('''a an and are as at be by can did do does for from has have how i in is it its of on or
-that the their there this to was were what when where which who will with you
-и в во не на я с со как а то все она так его но да ты к у же вы за бы по только ее мне было вот от
-меня о из ему когда ли если или ни быть был до вас нибудь уж вам ведь там потом себя что это какой
-какая какие сколько кто где чем для при об есть'''.split())
+that the their there this to was were what when where which who will with you'''.split())
 
 
 def read_pages(path: Path) -> list[str]:
@@ -58,8 +55,8 @@ def _docx_lines(path):
 
 
 def tokens(text: str) -> list[str]:
-    """Lowercase words cut to 6 letters, a cheap stemmer for Russian, Kazakh and English endings."""
-    words = re.findall(r'\w+', text.casefold().replace('ё', 'е'))
+    """Lowercase words cut to 6 letters, a simple stemmer for common word endings."""
+    words = re.findall(r'\w+', text.casefold())
     return [w if w.isdigit() else w[:6] for w in words if w not in STOPWORDS]
 
 
