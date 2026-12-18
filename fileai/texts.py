@@ -25,6 +25,10 @@ TEXTS = {
         '/files — my files\n/reset — delete all files and memory\n\n'
         'Files are kept for 24 hours. Requests and the document text I read go to the language model. '
         'Photos and videos are processed locally.'),
+    'private': ('Это закрытый бот. Твой Telegram ID: {id}\nЕсли это твой бот, впиши этот номер в '
+                'ALLOWED_TELEGRAM_USER_ID в файле .env и перезапусти бота.',
+                'This bot is private. Your Telegram ID: {id}\nIf this is your bot, put this number into '
+                'ALLOWED_TELEGRAM_USER_ID in the .env file and restart the bot.'),
     'no_files': ('Файлов нет. Пришли документ, фото, видео или аудио.',
                  'No files yet. Send a document, photo, video or audio.'),
     'unsupported': ('Такой формат не поддерживается, или файл больше 20 МБ.',

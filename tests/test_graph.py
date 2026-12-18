@@ -325,3 +325,29 @@ def test_wrong_language_setting_is_rejected(monkeypatch):
     monkeypatch.setenv('BOT_LANGUAGE', 'klingon')
     with pytest.raises(ValueError, match='BOT_LANGUAGE'):
         bot_language()
+
+
+def test_stranger_learns_the_reason_once(tmp_path, monkeypatch, capsys):
+    import fileai.bot as bot
+    monkeypatch.setattr(bot, 'ROOT', tmp_path)
+    monkeypatch.setattr(bot, 'make_llm', lambda settings: DemoModel(responses=[]))
+    app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False, storage='local'))
+    message = SimpleNamespace(text='hi', reply_text=AsyncMock())
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=77, language_code='en'), message=message,
+                             effective_chat=SimpleNamespace(type='private'))
+    asyncio.run(app.handlers[0][-1].callback(update, None))
+    message.reply_text.assert_not_called()
+    asyncio.run(app.handlers[0][0].callback(update, None))
+    assert '77' in message.reply_text.await_args.args[0] and '42' not in message.reply_text.await_args.args[0]
+    assert capsys.readouterr().out.count('Telegram ID 77') == 2
+    assert not (tmp_path / 'storage').exists()
+
+
+def test_second_copy_of_the_bot_is_explained(monkeypatch, capsys):
+    import fileai.bot as bot
+    from telegram.error import Conflict
+    monkeypatch.setattr(bot, 'make_llm', lambda settings: DemoModel(responses=[]))
+    app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False, storage='local'))
+    handler = next(iter(app.error_handlers))
+    asyncio.run(handler(None, SimpleNamespace(error=Conflict('terminated by other getUpdates request'))))
+    assert 'Another copy' in capsys.readouterr().out

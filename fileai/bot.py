@@ -9,6 +9,7 @@ from pathlib import Path
 from secrets import token_hex
 from psycopg import OperationalError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, Conflict, NetworkError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from .agent import FileAgent, make_llm
 from .config import Settings
@@ -75,6 +76,9 @@ def build_app(settings):
                 raise SystemExit(
                     'Cannot connect to PostgreSQL. Either add the line STORAGE=local to .env (no database needed), '
                     'or fix DATABASE_URL: postgresql://USER:PASSWORD@localhost:5432/fileai') from None
+        with suppress(Exception):
+            access = f'only Telegram ID {settings.user_id}' if settings.user_id else 'EVERYONE'
+            print(f'Bot @{application.bot.username} is running. Access: {access}. Stop: Ctrl+C.', flush=True)
         with suppress(Exception):  # the command menu is cosmetic
             await application.bot.set_my_commands([
                 ('start', 'What the bot can do'), ('files', 'My files'), ('reset', 'Delete all my data')]
@@ -99,8 +103,19 @@ def build_app(settings):
                 sessions.pop(idle[0])
         return sessions[sender_id]
 
+    async def refuse(update, reply=False):
+        """Silence looks like a broken bot, so say why. Only /start gets an answer, to avoid spam."""
+        sender, chat = update.effective_user, update.effective_chat
+        if not sender or not chat or chat.type != 'private':
+            return
+        print(f'Ignored a message from Telegram ID {sender.id}: it is not ALLOWED_TELEGRAM_USER_ID in .env.',
+              flush=True)
+        if reply and update.message:
+            await update.message.reply_text(t('private', language(sender), id=sender.id))
+
     async def start(update, context):
         if not is_owner(update, settings.user_id):
+            await refuse(update, reply=True)
             return
         await update.message.reply_text(t('start', language(update.effective_user)))
 
@@ -170,6 +185,7 @@ def build_app(settings):
 
     async def handle(update, context):
         if not is_owner(update, settings.user_id):
+            await refuse(update)
             return
         message = update.message
         if not message:
@@ -313,7 +329,13 @@ def build_app(settings):
 
     async def error_handler(update, context):
         # Never log Telegram request URLs: they contain the bot token.
-        logging.getLogger('fileai').error('Telegram handler failed; details suppressed.')
+        if isinstance(context.error, Conflict):
+            print('Another copy of this bot is running with the same token and takes the messages. Stop it.',
+                  flush=True)
+        elif isinstance(context.error, NetworkError) and not isinstance(context.error, BadRequest):
+            print('No connection to Telegram. Trying again...', flush=True)
+        else:
+            logging.getLogger('fileai').error('Telegram handler failed: %s', type(context.error).__name__)
 
     for name, handler in [('start', start), ('help', start), ('reset', reset), ('files', files)]:
         app.add_handler(CommandHandler(name, handler))
