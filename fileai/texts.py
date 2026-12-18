@@ -61,32 +61,25 @@ TEXTS = {
                    'Telegram messages and records of external services remain.'),
 }
 
-TOOLS = {
-    'list_files': ('📂 Смотрю список файлов…', '📂 Looking at your files…'),
-    'search_documents': ('🔍 Ищу в документах…', '🔍 Searching the documents…'),
-    'read_document': ('📖 Читаю документ…', '📖 Reading the document…'),
-    'summarize_text': ('📝 Делаю краткое содержание…', '📝 Summarizing…'),
-    'calculate': ('🧮 Считаю…', '🧮 Calculating…'),
-    'transcribe_video': ('🎧 Расшифровываю запись, это может занять несколько минут…',
-                         '🎧 Transcribing, this can take a few minutes…'),
-    'remove_background': ('✂️ Убираю фон. В первый раз скачивается модель, это может занять несколько минут…',
-                          '✂️ Removing the background. The first time a model is downloaded, it can take a few minutes…'),
-    'download_youtube': ('⬇️ Скачиваю видео…', '⬇️ Downloading the video…'),
-}
-PROCESSING = ('⚙️ Обрабатываю файл…', '⚙️ Processing the file…')
+TOOLS = {'list_files': '📂 Looking at your files…',
+ 'search_documents': '🔍 Searching the documents…',
+ 'read_document': '📖 Reading the document…',
+ 'summarize_text': '📝 Summarizing…',
+ 'calculate': '🧮 Calculating…',
+ 'transcribe_video': '🎧 Transcribing, this can take a few minutes…',
+ 'remove_background': '✂️ Removing the background. The first time a model is downloaded, it can take a '
+                      'few minutes…',
+ 'download_youtube': '⬇️ Downloading the video…'}
+PROCESSING = '⚙️ Processing the file…'
 
-# Buttons under an uploaded file: (label ru, label en, request ru, request en).
-ACTIONS = {
-    'summary': ('📝 Кратко', '📝 Summary', 'Сделай краткое содержание этого файла на русском.',
-                'Summarize this file in English.'),
-    'word': ('📄 В Word', '📄 To Word', 'Преобразуй этот PDF в DOCX.', 'Convert this PDF to DOCX.'),
-    'pdf': ('📕 В PDF', '📕 To PDF', 'Преобразуй этот файл в PDF.', 'Convert this file to PDF.'),
-    'compress': ('🗜 Сжать', '🗜 Compress', 'Сожми этот файл.', 'Compress this file.'),
-    'background': ('✂️ Убрать фон', '✂️ Remove background', 'Убери фон на этом фото.',
-                   'Remove the background of this photo.'),
-    'audio': ('🎵 Звук', '🎵 Audio', 'Извлеки звук из этого видео.', 'Extract the audio of this video.'),
-    'text': ('🎧 Расшифровать', '🎧 Transcribe', 'Расшифруй эту запись.', 'Transcribe this recording.'),
-}
+# Each action pairs a button label with the request sent to the agent.
+ACTIONS = {'summary': ('📝 Summary', 'Summarize this file in English.'),
+ 'word': ('📄 To Word', 'Convert this PDF to DOCX.'),
+ 'pdf': ('📕 To PDF', 'Convert this file to PDF.'),
+ 'compress': ('🗜 Compress', 'Compress this file.'),
+ 'background': ('✂️ Remove background', 'Remove the background of this photo.'),
+ 'audio': ('🎵 Audio', 'Extract the audio of this video.'),
+ 'text': ('🎧 Transcribe', 'Transcribe this recording.')}
 IMAGE, VIDEO, SOUND = ('compress', 'background', 'pdf'), ('compress', 'audio', 'text'), ('text',)
 BUTTONS = {
     '.pdf': ('summary', 'word'), '.docx': ('summary', 'pdf'),
@@ -97,20 +90,5 @@ BUTTONS = {
 }
 
 
-def bot_language() -> str:
-    choice = os.getenv('BOT_LANGUAGE', '').strip().lower() or 'en'
-    if choice not in {'en', 'ru', 'auto'}:
-        raise ValueError('BOT_LANGUAGE must be en, ru or auto.')
-    return choice
-
-
-def language(user) -> int:
-    """Column of the tables above: 0 is Russian, 1 is English."""
-    choice = bot_language()
-    if choice != 'auto':
-        return int(choice == 'en')
-    return int(str(getattr(user, 'language_code', None) or 'ru').startswith('en'))
-
-
-def text(key, column, **values):
-    return TEXTS[key][column].format(**values)
+def text(key, **values):
+    return TEXTS[key].format(**values)

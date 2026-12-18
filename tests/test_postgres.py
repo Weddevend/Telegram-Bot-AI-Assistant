@@ -93,7 +93,7 @@ def test_concurrent_provisioning_reuses_database(databases):
     assert left == right == databases.lookup(333)
 
 
-@pytest.mark.parametrize('request_text', [None, 'нужно очистить дб', 'Удали все мои данные!'])
+@pytest.mark.parametrize('request_text', [None, 'Please clear my DB', 'Delete all my data!'])
 def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatch, request_text):
     import asyncio
     from types import SimpleNamespace
@@ -141,15 +141,15 @@ def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatc
             reply = await send(101, text=request_text)
         else:
             reply = await send(101, 'reset')
-        assert 'Удалено файлов: 1' in reply
+        assert 'Files deleted: 1' in reply
         assert databases.lookup(101) is None
         assert not agents[101].history.messages
         assert b in agents[202].history.messages[0].content
-        assert (await send(101, 'files')).startswith('Файлов нет')
+        assert (await send(101, 'files')).startswith('No files yet')
         assert b in await send(202, 'files')
-        assert 'Удалено файлов: 0' in await send(101, text='очисти бд')
+        assert 'Files deleted: 0' in await send(101, text='clear my db')
         assert databases.lookup(101) is None
-        assert 'Удалено файлов: 1' in await send(202, text='очисти базу данных')
+        assert 'Files deleted: 1' in await send(202, text='clear my database')
 
     asyncio.run(scenario())
 

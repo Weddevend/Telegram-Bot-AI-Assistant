@@ -16,30 +16,24 @@ from .config import Settings
 from .llm import failure_key
 from .postgres import PostgresWorkspace, UserDatabases
 from .storage import MAX_INPUT, EXTENSIONS, ROOT, LocalWorkspace
-from .texts import ACTIONS, BUTTONS, PROCESSING, TOOLS, bot_language, language, text as t
+from .texts import ACTIONS, BUTTONS, PROCESSING, TOOLS, text as t
 from .tracing import PrivateTrace
 
 ALBUM_DELAY = 2.0  # seconds to wait for the other files of a media group
-YES = {'да', 'удали', 'удаляй', 'подтверждаю', 'yes', 'ok', 'ок', 'delete'}
+YES = {'yes', 'ok', 'delete'}
 
 
 # Only an entire direct text message can erase data. Never let an LLM, a
 # document caption or a quoted instruction initiate a reset.
 RESET_REQUEST = re.compile(
-    r'(?:пожалуйста,?\s+)?(?:мне\s+)?(?:нужно\s+|надо\s+|хочу\s+)?'
-    r'(?:очисти(?:ть)?|почисти(?:ть)?|удали(?:ть)?|сотри)\s+'
-    r'(?:(?:всю\s+)?(?:мою\s+)?(?:базу(?:\s+данных)?|бд|дб|db)'
-    r'(?:\s+от\s+(?:всех\s+)?(?:моих\s+)?данных)?'
-    r'|(?:все\s+мои|мои|все)\s+данные(?:\s+из\s+(?:моей\s+)?(?:базы(?:\s+данных)?|бд|дб|db))?)'
-    r'(?:,?\s+пожалуйста)?[.!]*'
-    r'|(?:please\s+)?(?:clear|reset|wipe|delete)\s+(?:(?:my\s+)?(?:db|database)|(?:all\s+)?my data)[.!]*'
+    r'(?:please\s+)?(?:clear|reset|wipe|delete)\s+(?:(?:my\s+)?(?:db|database)|(?:all\s+)?my data)[.!]*'
 )
 
 
 def is_reset_request(message):
     if getattr(message, 'forward_origin', None) or getattr(message, 'via_bot', None):
         return False
-    text = (message.text or '').strip().casefold().replace('ё', 'е')
+    text = (message.text or '').strip().casefold()
     return bool(RESET_REQUEST.fullmatch(text))
 
 
@@ -78,9 +72,7 @@ def build_app(settings):
                     'or fix DATABASE_URL: postgresql://USER:PASSWORD@localhost:5432/fileai') from None
         with suppress(Exception):  # the command menu is cosmetic
             await application.bot.set_my_commands([
-                ('start', 'What the bot can do'), ('files', 'My files'), ('reset', 'Delete all my data')]
-                if bot_language() != 'ru' else
-                [('start', 'Что умеет бот'), ('files', 'Мои файлы'), ('reset', 'Удалить все мои данные')])
+                ('start', 'What the bot can do'), ('files', 'My files'), ('reset', 'Delete all my data')])
 
     # Different users are served in parallel; Session.lock keeps one user's requests in order.
     app = (Application.builder().token(settings.token).concurrent_updates(16)
@@ -94,7 +86,7 @@ def build_app(settings):
         else:
             ws = (LocalWorkspace(ROOT / 'storage' / str(sender_id)) if local
                   else PostgresWorkspace(databases, sender_id))
-            sessions[sender_id] = Session(ws, FileAgent(ws, llm, english_only=bot_language() == 'en'))
+            sessions[sender_id] = Session(ws, FileAgent(ws, llm))
             idle = [key for key, s in sessions.items() if not s.lock.locked() and key != sender_id]
             if len(sessions) > 64 and idle:
                 sessions.pop(idle[0])
@@ -102,17 +94,19 @@ def build_app(settings):
 
     async def start(update, context):
         if not is_owner(update, settings.user_id):
+            if update.message and is_owner(update, None):
+                await update.message.reply_text(t('private', id=update.effective_user.id))
             return
-        await update.message.reply_text(t('start', language(update.effective_user)))
+        await update.message.reply_text(t('start'))
 
     async def reset(update, context):
         if not is_owner(update, settings.user_id):
             return
-        message, lang = update.message, language(update.effective_user)
+        message = update.message
         if getattr(message, 'forward_origin', None) or getattr(message, 'via_bot', None):
             return
         if getattr(context, 'args', None):
-            await message.reply_text(t('reset_alone', lang))
+            await message.reply_text(t('reset_alone'))
             return
         sender_id = update.effective_user.id
         try:
@@ -124,9 +118,9 @@ def build_app(settings):
                 current.confirm_key = None
                 sessions.pop(sender_id, None)
         except Exception:
-            await message.reply_text(t('reset_failed', lang))
+            await message.reply_text(t('reset_failed'))
             return
-        await message.reply_text(t('reset_done', lang, count=count))
+        await message.reply_text(t('reset_done', count=count))
 
     async def files(update, context):
         if not is_owner(update, settings.user_id):
@@ -138,9 +132,9 @@ def build_app(settings):
         lines = [f'{name[:60]}\n   {file_id}' for file_id, name in rows]
         for offset in range(0, len(lines) or 1, 30):
             await update.message.reply_text('\n'.join(lines[offset:offset+30])
-                                            or t('no_files', language(update.effective_user)))
+                                            or t('no_files'))
 
-    async def upload(current, message, lang):
+    async def upload(current, message):
         """Store the attachment. Returns its ID, or None after telling the user what went wrong."""
         media = message.document or message.video or message.audio or message.voice
         extension = None
@@ -150,7 +144,7 @@ def build_app(settings):
         extension = extension or Path(name or '').suffix.lower()
         extension = extension or ('.ogg' if message.voice else '.mp4' if message.video else '')
         if extension not in EXTENSIONS or not media.file_size or media.file_size > MAX_INPUT:
-            await message.reply_text(t('unsupported', lang))
+            await message.reply_text(t('unsupported'))
             return None
         path = None
         try:
@@ -164,7 +158,7 @@ def build_app(settings):
         except Exception:
             if path:
                 path.unlink(missing_ok=True)
-            await message.reply_text(t('upload_failed', lang))
+            await message.reply_text(t('upload_failed'))
             return None
         current.ws.clear_cache()
         return path.name, name
@@ -178,7 +172,6 @@ def build_app(settings):
         if is_reset_request(message):
             await reset(update, context)
             return
-        lang = language(update.effective_user)
         current = session(update.effective_user.id)
         text = (message.text or message.caption or '')[:12000]
         has_media = bool(message.document or message.video or message.audio or message.voice or message.photo)
@@ -186,7 +179,7 @@ def build_app(settings):
         if has_media:
             async with current.lock:
                 current.ws.cleanup()
-                stored = await upload(current, message, lang)
+                stored = await upload(current, message)
                 if not stored:
                     return
                 uploaded = [stored[0]]
@@ -199,9 +192,9 @@ def build_app(settings):
                     history.add_user_message(f'Uploaded file ID: {stored[0]} ({stored[1]})')
                     history.add_ai_message('File received. Awaiting an operation.')
                     if not album:
-                        buttons = [InlineKeyboardButton(ACTIONS[a][lang], callback_data=f'do:{a}:{stored[0]}')
+                        buttons = [InlineKeyboardButton(ACTIONS[a][0], callback_data=f'do:{a}:{stored[0]}')
                                    for a in BUTTONS.get(Path(stored[0]).suffix, ())]
-                        await message.reply_text(t('received', lang, name=stored[1], id=stored[0]),
+                        await message.reply_text(t('received', name=stored[1], id=stored[0]),
                                                  reply_markup=InlineKeyboardMarkup([buttons]))
                     return
             if album:
@@ -214,25 +207,25 @@ def build_app(settings):
         async with current.lock:
             current.ws.cleanup()
             if current.confirm_key and not has_media and text.strip().casefold().rstrip('.!') in YES:
-                await answer_confirmation(current, message, lang, True)
+                await answer_confirmation(current, message, True)
                 return
             reply = getattr(message, 'reply_to_message', None)
             reply_has_file = reply and any(getattr(reply, kind, None) for kind in
                                            ('document', 'audio', 'voice', 'photo', 'video'))
             rows = current.ws.recent(reply.message_id if reply_has_file and not has_media else None)
             if reply_has_file and not has_media and not rows:
-                await message.reply_text(t('file_missing', lang))
+                await message.reply_text(t('file_missing'))
                 return
-            await ask(current, message, lang, text, rows)
+            await ask(current, message, text, rows)
 
-    async def ask(current, message, lang, text, rows):
+    async def ask(current, message, text, rows):
         await close_question(current)
         context = json.dumps(rows[:20], ensure_ascii=False)
-        await work(current, message, lang, lambda progress: current.agent.run(text, context, progress))
+        await work(current, message, lambda progress: current.agent.run(text, context, progress))
 
-    async def answer_confirmation(current, message, lang, approved):
+    async def answer_confirmation(current, message, approved):
         await close_question(current)
-        await work(current, message, lang, lambda progress: current.agent.resume(approved, progress))
+        await work(current, message, lambda progress: current.agent.resume(approved, progress))
 
     async def close_question(current):
         """A confirmation is valid once; a new request cancels it."""
@@ -241,18 +234,18 @@ def build_app(settings):
             with suppress(Exception):
                 await question.edit_reply_markup(None)
 
-    async def work(current, message, lang, job):
+    async def work(current, message, job):
         """Run the agent in a thread, show progress, then send the answer and the created files."""
         ws, loop = current.ws, asyncio.get_running_loop()
         ws.deliveries.clear()
-        status = await message.reply_text(t('working', lang))
+        status = await message.reply_text(t('working'))
 
         async def show(line):
             with suppress(Exception):
                 await status.edit_text(line)
 
         def progress(kind, name):
-            line = t('checking', lang) if kind == 'review' else TOOLS.get(name, PROCESSING)[lang]
+            line = t('checking') if kind == 'review' else TOOLS.get(name, PROCESSING)
             asyncio.run_coroutine_threadsafe(show(line), loop)
 
         def process():
@@ -264,10 +257,10 @@ def build_app(settings):
             if result.confirm:
                 current.confirm_key = token_hex(8)
                 current.question = await message.reply_text(
-                    t('confirm', lang, files='\n'.join('• ' + name for name in result.confirm[:30])),
+                    t('confirm', files='\n'.join('• ' + name for name in result.confirm[:30])),
                     reply_markup=InlineKeyboardMarkup([[
-                        InlineKeyboardButton(t('yes', lang), callback_data=f'ok:{current.confirm_key}'),
-                        InlineKeyboardButton(t('no', lang), callback_data=f'no:{current.confirm_key}')]]))
+                        InlineKeyboardButton(t('yes'), callback_data=f'ok:{current.confirm_key}'),
+                        InlineKeyboardButton(t('no'), callback_data=f'no:{current.confirm_key}')]]))
             else:
                 for offset in range(0, min(len(result.text), 24000), 3500):
                     await message.reply_text(result.text[offset:offset+3500])
@@ -291,26 +284,26 @@ def build_app(settings):
     async def button(update, context):
         if not is_owner(update, settings.user_id):
             return
-        query, lang = update.callback_query, language(update.effective_user)
+        query = update.callback_query
         kind, _, value = (query.data or '').partition(':')
         current = session(update.effective_user.id)
         async with current.lock:
             if kind in {'ok', 'no'}:
                 valid = bool(current.confirm_key) and value == current.confirm_key
-                await query.answer(None if valid else t('expired', lang))
+                await query.answer(None if valid else t('expired'))
                 if valid:
-                    await answer_confirmation(current, query.message, lang, kind == 'ok')
+                    await answer_confirmation(current, query.message, kind == 'ok')
                 return
             action, _, file_id = value.partition(':')
             current.ws.cleanup()
             rows = current.ws.recent()
             chosen = [row for row in rows if row[0] == file_id]
             if kind != 'do' or action not in ACTIONS or not chosen:
-                await query.answer(t('file_missing', lang))
+                await query.answer(t('file_missing'))
                 return
             await query.answer()
-            text = f'{ACTIONS[action][2 + lang]}\nUploaded file ID: {file_id}'
-            await ask(current, query.message, lang, text, chosen + [r for r in rows if r not in chosen])
+            text = f'{ACTIONS[action][1]}\nUploaded file ID: {file_id}'
+            await ask(current, query.message, text, chosen + [r for r in rows if r not in chosen])
 
     async def error_handler(update, context):
         # Never log the exception message or Telegram request URLs: they may contain
@@ -327,7 +320,8 @@ def build_app(settings):
         logger.error('Telegram handler failed: %s [%s; %s].', type(error).__name__,
                      'polling' if update is None else 'update', location)
         if isinstance(error, Conflict):
-            logger.error('Telegram polling conflict: stop other instances using this token and check for an active webhook.')
+            logger.error('Another copy of this bot or an active webhook may be receiving updates. '
+                         'Please stop other instances and check the webhook settings.')
 
     for name, handler in [('start', start), ('help', start), ('reset', reset), ('files', files)]:
         app.add_handler(CommandHandler(name, handler))
@@ -342,7 +336,6 @@ def main():
     logging.getLogger('fileai').setLevel(logging.ERROR)
     try:
         settings = Settings.load()
-        bot_language()  # stop now if the value in .env is wrong
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     build_app(settings).run_polling(allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY],

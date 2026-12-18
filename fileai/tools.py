@@ -311,7 +311,7 @@ def build_tools(ws: Workspace, llm):
         found = documents.search(query, passages)
         result = {'passages': [vars(p) for p in found]}
         if not found:
-            result['notice'] = 'Nothing found. Try other key words or the other language.'
+            result['notice'] = 'Nothing found. Try a different keyword.'
         if skipped:
             result['unreadable_files'] = skipped
         return result
@@ -439,7 +439,7 @@ def build_tools(ws: Workspace, llm):
     def youtube(url, subtitles=False, language='en'):
         url = youtube_url(url)
         if not re.fullmatch(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?', language):
-            raise ToolError('Language must be a code such as en or ru.')
+            raise ToolError('Language must be a code such as en or en-US.')
         with tempfile.TemporaryDirectory(dir=ws.root) as temp:
             args = [sys.executable, '-m', 'yt_dlp', '--ignore-config', '--no-playlist', '--no-warnings', '--quiet', '--socket-timeout', '20', '--retries', '2', '--max-filesize', '45M', '--match-filter', 'duration <= 1800 & !is_live', '-o', str(Path(temp) / 'media.%(ext)s')]
             if subtitles:
