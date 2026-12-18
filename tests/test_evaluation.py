@@ -148,6 +148,7 @@ def test_busy_model_is_retried_slowly(monkeypatch, failures):
     from openai import RateLimitError
     import evaluation.run as run
 
+    monkeypatch.delenv('LLM_BASE_URL', raising=False)
     monkeypatch.setattr(run, 'load_dotenv', lambda path: None)
     for name, value in {'OPENROUTER_API_KEY': 'x', 'MODEL_NAME': 'm'}.items():
         monkeypatch.setenv(name, value)

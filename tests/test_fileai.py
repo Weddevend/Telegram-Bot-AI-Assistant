@@ -365,7 +365,7 @@ def test_find_model_lists_only_models_that_call_tools(monkeypatch, capsys):
     busy.status_code = 429
     answers = {'a/slow:free': (9, True, None), 'b/busy:free': (1, False, busy), 'c/fast:free': (2, True, None)}
     monkeypatch.setattr(doctor, 'probe', lambda name, timeout: answers[name])
-    monkeypatch.setattr(doctor, 'explain_rate_limit', lambda: '')
+    monkeypatch.setattr(doctor, 'explain_rate_limit', lambda **kwargs: '')
     monkeypatch.setattr(time, 'sleep', lambda seconds: None)
     doctor.find_model()
     result = capsys.readouterr().out.split('These work now')[1]

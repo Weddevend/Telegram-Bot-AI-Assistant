@@ -10,7 +10,6 @@ Three modes are used in the evaluation: 'none' (LLM without tools), 'simple' (ag
 no confirm or review nodes) and 'full' (the graph above, used by the Telegram bot).
 """
 import json
-import os
 import re
 import time
 from collections import Counter
@@ -21,19 +20,16 @@ from uuid import uuid4
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.rate_limiters import InMemoryRateLimiter
-from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
-from openai import RateLimitError
 
+from .llm import RATE_LIMIT, make_llm  # noqa: F401  (make_llm is imported from here)
 from .prompts import FEEDBACK, FILES, NO_TOOLS, REVIEW, SYSTEM
 from .storage import ToolError
 from .tools import NEEDS_CONFIRMATION, build_tools
 
-OPENROUTER = 'https://openrouter.ai/api/v1'
 MODES = ('none', 'simple', 'full')
 MAX_TURNS = 12       # LLM turns in the agent node per request
 MAX_REVISIONS = 2    # how many times the review may send the draft back
@@ -47,16 +43,6 @@ WATERMARK_REQUEST = re.compile(
     r'(?:водяно[йи]\s+знак|водяные\s+знаки|в[ао]термарк(?:у)?|watermark)'
     r'(?:\s+(?:с|на)\s+(?:фото|видео|картинке|картинки))?(?:,?\s+пожалуйста)?'
 )
-
-
-def make_llm(settings, timeout=180, max_retries=3, chat=ChatOpenAI):
-    """Any OpenAI-compatible API works: set LLM_BASE_URL, and LLM_RPM to respect a rate limit."""
-    base_url = getattr(settings, 'base_url', None) or os.getenv('LLM_BASE_URL') or OPENROUTER
-    rpm = float(os.getenv('LLM_RPM') or 0)
-    limiter = InMemoryRateLimiter(requests_per_second=rpm / 60, max_bucket_size=1) if rpm > 0 else None
-    extra = {'provider': {'require_parameters': True}} if base_url == OPENROUTER else None
-    return chat(model=settings.model, api_key=settings.api_key, base_url=base_url, temperature=0,
-                      timeout=timeout, max_retries=max_retries, max_tokens=8000, extra_body=extra, rate_limiter=limiter)
 
 
 class State(TypedDict):
@@ -147,8 +133,9 @@ class FileAgent:
             self._log('limit', turns=state['turns'])
             return {'messages': [AIMessage(LIMIT_TEXT[self.language])], 'turns': state['turns'] + 1}
         system = SYSTEM + (NO_TOOLS if self.mode == 'none' else '')
-        prompt = [SystemMessage(system), SystemMessage(FILES.format(files=self.files)),
-                  *self.past, *state['messages']]
+        # Some APIs accept one system message only, and Claude rejects an empty assistant message.
+        prompt = [SystemMessage(system + '\n' + FILES.format(files=self.files)), *self.past,
+                  *[m for m in state['messages'] if not isinstance(m, AIMessage) or m.tool_calls or text_of(m)]]
         answer = self.llm_with_tools.invoke(prompt)
         # add_messages replaces a message with the same id, and some servers repeat ids.
         answer = answer.model_copy(update={'id': None})
@@ -207,7 +194,7 @@ class FileAgent:
             else:
                 try:
                     output = self.tools[call['name']].invoke(call['args'])
-                except RateLimitError:
+                except RATE_LIMIT:
                     raise  # the next LLM call would fail too, so tell the user now
                 except Exception:
                     output = json.dumps({'ok': False, 'error': 'The tool failed. Try another way.'})

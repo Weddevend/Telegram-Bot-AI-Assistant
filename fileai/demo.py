@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage
 from langsmith import Client, tracing_context
 from .agent import FileAgent, make_llm
 from .config import ROOT
+from .llm import api_key
 from .storage import Workspace
 
 class DemoModel(FakeMessagesListChatModel):
@@ -36,7 +37,7 @@ def main():
         AIMessage(content='The previous topic was solar energy.')])
     if args.live:
         from types import SimpleNamespace
-        model = make_llm(SimpleNamespace(model=os.environ['MODEL_NAME'], api_key=os.environ['OPENROUTER_API_KEY']))
+        model = make_llm(SimpleNamespace(model=os.environ['MODEL_NAME'], api_key=api_key(os.environ['MODEL_NAME'])))
     project = 'FileAI-live-demo' if args.live else 'FileAI-synthetic-demo'
     with tempfile.TemporaryDirectory() as temp:
         agent = FileAgent(Workspace(Path(temp)), model)

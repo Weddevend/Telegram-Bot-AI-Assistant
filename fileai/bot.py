@@ -7,11 +7,11 @@ from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 from secrets import token_hex
-from openai import RateLimitError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from .agent import FileAgent, make_llm
 from .config import Settings
+from .llm import RATE_LIMIT
 from .postgres import PostgresWorkspace, UserDatabases
 from .storage import MAX_INPUT, EXTENSIONS, ROOT, LocalWorkspace
 from .texts import ACTIONS, BUTTONS, PROCESSING, TOOLS, language, text as t
@@ -266,7 +266,7 @@ def build_app(settings):
                     sent = await message.reply_document(stream, filename=ws.label(file_id),
                                                         read_timeout=120, write_timeout=120)
                 ws.link_delivery(file_id, sent.message_id)
-        except RateLimitError:
+        except RATE_LIMIT:
             await message.reply_text(t('rate_limit', lang))
         except Exception as exc:
             # The type is enough to debug; the message may contain user data.

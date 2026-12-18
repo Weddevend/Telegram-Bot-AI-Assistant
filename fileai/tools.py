@@ -14,8 +14,8 @@ from pathlib import Path
 from langchain_core.tools import tool
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
-from openai import RateLimitError
 from . import documents
+from .llm import RATE_LIMIT
 from .storage import (Workspace, ToolError, find_soffice, run, run_worker, youtube_url,
                       MAX_OUTPUT, ROOT)
 
@@ -65,7 +65,7 @@ def build_tools(ws: Workspace, llm):
             except ToolError as exc:
                 # Only this app's own messages are shown; library errors may contain paths.
                 return json.dumps({'ok': False, 'error': str(exc)}, ensure_ascii=False)
-            except RateLimitError:
+            except RATE_LIMIT:
                 raise  # summarize_text calls the LLM; a rate limit is not a tool error
             except Exception:
                 return json.dumps({'ok': False, 'error': 'Operation failed. Check dependencies, file validity and service availability.'})

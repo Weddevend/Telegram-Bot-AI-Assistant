@@ -1,7 +1,9 @@
 # Enough for the evaluation notebook: no Whisper, rembg, yt-dlp, Telegram or PostgreSQL.
 langgraph>=1.0,<2
-langchain-core>=1.0,<2
-langchain-openai>=1.0,<2
+langchain-core>=1.9,<2
+langchain-openai>=1.8,<2
+langchain-google-genai>=4.6,<5
+langchain-anthropic>=1.9,<2
 openai>=2,<4
 python-dotenv>=1.1,<2
 httpx>=0.28,<1

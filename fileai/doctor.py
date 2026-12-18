@@ -7,10 +7,16 @@ import sys
 from .storage import find_soffice
 
 
-def explain_rate_limit(exc=None) -> str:
+def explain_rate_limit(exc=None, model=None) -> str:
     """Tell an empty daily quota from a busy model. Asking OpenRouter about the key is free."""
     import httpx
-    from .agent import OPENROUTER
+    from .llm import OPENROUTER, provider
+    kind = provider(model or os.getenv('MODEL_NAME', '').strip())
+    if kind == 'gemini':
+        return ('Your limits: https://aistudio.google.com/rate-limit (the daily one resets at midnight '
+                'Pacific time, 13:00 in Almaty in winter).')
+    if kind == 'anthropic':
+        return 'Your limits and balance: https://platform.claude.com/settings/limits'
     if (os.getenv('LLM_BASE_URL') or OPENROUTER) != OPENROUTER:
         return 'Rate limit of your provider.'
     try:
@@ -34,14 +40,14 @@ def probe(model, timeout=60):
     import time
     from types import SimpleNamespace
     from langchain_core.tools import tool
-    from .agent import make_llm
+    from .llm import api_key, make_llm
 
     @tool
     def calculate(expression: str) -> str:
         """Exact arithmetic."""
         return expression
 
-    llm = make_llm(SimpleNamespace(model=model, api_key=os.environ['OPENROUTER_API_KEY'].strip()),
+    llm = make_llm(SimpleNamespace(model=model, api_key=api_key(model)),
                    timeout=timeout, max_retries=0)
     started = time.monotonic()
     try:
@@ -53,7 +59,14 @@ def probe(model, timeout=60):
 
 
 def reason(exc):
+    from langchain_core import exceptions as errors
     status = getattr(exc, 'status_code', None)
+    if status is None:  # Gemini errors have a class but no status
+        classes = {errors.ModelAuthenticationError: 401, errors.ModelPermissionDeniedError: 403,
+                   errors.ModelNotFoundError: 404, errors.ModelRateLimitError: 429}
+        status = next((code for kind, code in classes.items() if isinstance(exc, kind)), None)
+        if 'API key not valid' in str(exc):
+            status = 401
     return {401: 'the key is wrong', 402: 'not enough credits', 403: 'access denied',
             404: 'this model does not exist or has no tool support', 429: 'busy or rate limit',
             }.get(status, 'no answer') + (f' (HTTP {status})' if status else f' ({type(exc).__name__})')
@@ -68,19 +81,19 @@ def check_llm(model=None):
     seconds, called, error = probe(model)
     if error:
         print(f'FAILED after {seconds:.0f}s: {reason(error)}.')
-        if getattr(error, 'status_code', None) == 429:
-            print(explain_rate_limit(error))
+        if '429' in reason(error):
+            print(explain_rate_limit(error, model))
         return
     print(f'OK in {seconds:.0f}s, tool call:', 'yes' if called else 'NO, choose another model')
     if model.endswith(':free'):
-        print(explain_rate_limit())
+        print(explain_rate_limit(model=model))
 
 
 def find_model(count=8):
     """Try free models that declare tool support, one request each, and show which ones work now."""
     import time
     import httpx
-    from .agent import OPENROUTER
+    from .llm import OPENROUTER
     try:
         models = httpx.get(OPENROUTER + '/models', timeout=30).raise_for_status().json()['data']
     except Exception:
@@ -104,7 +117,7 @@ def find_model(count=8):
             print(f'  {name}')
     else:
         print('\nNone of them works now. Try again later.')
-    print(explain_rate_limit())
+    print(explain_rate_limit(model=names[0] if names else None))
 
 
 def main():
@@ -118,9 +131,10 @@ def main():
         from dotenv import load_dotenv
         from .storage import ROOT
         load_dotenv(ROOT / '.env')
-        if not os.getenv('OPENROUTER_API_KEY', '').strip():
-            raise SystemExit('Set OPENROUTER_API_KEY in .env.')
-        find_model() if args.find else check_llm(args.model)
+        try:
+            find_model() if args.find else check_llm(args.model)
+        except ValueError as exc:  # a missing key
+            raise SystemExit(str(exc)) from None
         return
     print('Python:', sys.version.split()[0], '(recommended: 3.11 or 3.12)')
     for module in ['langgraph', 'langchain_openai', 'telegram', 'PIL', 'pymupdf', 'pdf2docx', 'img2pdf', 'cv2', 'rembg', 'whisper', 'yt_dlp']:

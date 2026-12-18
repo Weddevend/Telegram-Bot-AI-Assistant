@@ -15,12 +15,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from dotenv import load_dotenv
-from langchain_openai import ChatOpenAI
-from openai import (APIConnectionError, AuthenticationError, InternalServerError, PermissionDeniedError,
-                    RateLimitError)
 
-from fileai.agent import MODES, FileAgent, make_llm
+from fileai.agent import MODES, FileAgent
 from fileai.doctor import explain_rate_limit
+from fileai.llm import NO_ACCESS, RATE_LIMIT, TEMPORARY, api_key, make_llm, provider
 from fileai.storage import ROOT, Workspace
 
 from .checks import failed_checks
@@ -37,23 +35,25 @@ class Interrupted(Exception):
 
 
 # Not the agent's fault: stop, save nothing for this run and continue later.
-STOP = (RateLimitError, AuthenticationError, PermissionDeniedError, APIConnectionError, InternalServerError,
-        Interrupted)
+STOP = (*TEMPORARY, *NO_ACCESS, Interrupted)
 PAUSES = (20, 60)  # seconds before the second and the third attempt
 
 
-class PatientChat(ChatOpenAI):
-    """Waits for a busy model. The standard client retries within 4 seconds, and every failed attempt
-    counts towards the daily quota of free models."""
+def patient(chat):
+    """Make a chat class wait for a busy model. The standard clients retry within seconds, and failed
+    attempts can count towards a daily quota."""
 
-    def _generate(self, *args, **kwargs):
-        for pause in PAUSES:
-            try:
-                return super()._generate(*args, **kwargs)
-            except (RateLimitError, APIConnectionError, InternalServerError) as exc:
-                print(f'[{type(exc).__name__}, next attempt in {pause}s] ', end='', flush=True)
-                time.sleep(pause)
-        return super()._generate(*args, **kwargs)
+    class PatientChat(chat):
+        def _generate(self, *args, **kwargs):
+            for pause in PAUSES:
+                try:
+                    return super()._generate(*args, **kwargs)
+                except TEMPORARY as exc:
+                    print(f'[{type(exc).__name__}, next attempt in {pause}s] ', end='', flush=True)
+                    time.sleep(pause)
+            return super()._generate(*args, **kwargs)
+
+    return PatientChat
 
 
 def load_tasks(split=None):
@@ -123,8 +123,8 @@ def run_all(llm, model: str, split='test', setups=MODES, repeats=1, limit=None, 
             except STOP as exc:
                 print(f'\nStopped: {type(exc).__name__}. {number - 1} new runs are saved. '
                       'Run the same command later to continue.')
-                if isinstance(exc, RateLimitError) or 'RateLimit' in str(exc):
-                    print(explain_rate_limit(exc))
+                if isinstance(exc, RATE_LIMIT) or 'RateLimit' in str(exc):
+                    print(explain_rate_limit(exc, model))
                 return False
             with path.open('a', encoding='utf-8') as stream:
                 stream.write(json.dumps({'model': model, 'repeat': repeat, **record}, ensure_ascii=False) + '\n')
@@ -135,16 +135,19 @@ def run_all(llm, model: str, split='test', setups=MODES, repeats=1, limit=None, 
 
 
 def connect(model=None):
-    """LLM from environment variables or .env. Free OpenRouter models allow 20 requests a minute."""
+    """LLM from environment variables or .env, slowed down to the usual free limits per minute."""
     load_dotenv(ROOT / '.env')
     os.environ['LANGSMITH_TRACING'] = os.environ['LANGCHAIN_TRACING_V2'] = 'false'
     model = model or os.getenv('MODEL_NAME', '').strip()
-    key = os.getenv('OPENROUTER_API_KEY', '').strip()
-    if not model or not key:
-        raise SystemExit('Set OPENROUTER_API_KEY and MODEL_NAME in .env or in Colab secrets.')
-    if model.endswith(':free'):
-        os.environ.setdefault('LLM_RPM', '18')
-    return make_llm(SimpleNamespace(model=model, api_key=key), max_retries=0, chat=PatientChat), model
+    if not model:
+        raise SystemExit('Set MODEL_NAME in .env or in Colab secrets.')
+    try:
+        key = api_key(model)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    if not os.getenv('LLM_RPM') and (model.endswith(':free') or provider(model) == 'gemini'):
+        os.environ['LLM_RPM'] = '18' if model.endswith(':free') else '10'
+    return make_llm(SimpleNamespace(model=model, api_key=key), max_retries=0, wrap=patient), model
 
 
 def main():

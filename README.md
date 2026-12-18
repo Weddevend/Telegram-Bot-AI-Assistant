@@ -38,6 +38,7 @@ graph LR
 | File | Content |
 |---|---|
 | `fileai/agent.py`, `prompts.py` | the graph, its limits and trace; all prompts |
+| `fileai/llm.py` | Gemini, Claude, OpenRouter or another OpenAI-compatible API |
 | `fileai/tools.py`, `documents.py` | the tools; reading and BM25 search |
 | `fileai/bot.py`, `texts.py` | Telegram handlers; messages and buttons in two languages |
 | `fileai/storage.py`, `postgres.py` | file IDs, names and limits; PostgreSQL storage |
@@ -101,7 +102,7 @@ cp .env.example .env && chmod 600 .env
 
 Fill in `.env`:
 
-- `OPENROUTER_API_KEY`, `MODEL_NAME`: the model must support tools. For another OpenAI-compatible provider set `LLM_BASE_URL` too.
+- `MODEL_NAME` and one key. The name decides the provider: `gemini-...` uses `GEMINI_API_KEY`, `claude-...` uses `ANTHROPIC_API_KEY`, names with a slash use `OPENROUTER_API_KEY`. The model must support tools. For another OpenAI-compatible provider set `LLM_BASE_URL` too.
 - `TELEGRAM_BOT_TOKEN`: from BotFather.
 - `ALLOWED_TELEGRAM_USER_ID`: your numeric ID for private use. Blank opens the bot to everyone in private chats.
 - `STORAGE=local` keeps files in `storage/` and needs no database. `STORAGE=postgres` (default) uses `DATABASE_URL`; its role needs `CREATEDB`, because each user gets a separate database.
