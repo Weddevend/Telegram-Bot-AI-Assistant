@@ -25,7 +25,7 @@ from .checks import failed_checks
 from .corpus import build
 
 FOLDER = Path(__file__).parent
-RESULTS = FOLDER / 'results'
+RESULTS = FOLDER / 'results' / 'english'  # Never resume from the earlier bilingual experiment.
 NAMES = {'none': 'LLM, no tools', 'simple': 'Agent, no self-check or confirmation',
          'full': 'Agent, with self-check and confirmation'}
 
