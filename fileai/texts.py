@@ -57,6 +57,8 @@ TOOLS = {
     'calculate': ('🧮 Считаю…', '🧮 Calculating…'),
     'transcribe_video': ('🎧 Расшифровываю запись, это может занять несколько минут…',
                          '🎧 Transcribing, this can take a few minutes…'),
+    'remove_background': ('✂️ Убираю фон. В первый раз скачивается модель, это может занять несколько минут…',
+                          '✂️ Removing the background. The first time a model is downloaded, it can take a few minutes…'),
     'download_youtube': ('⬇️ Скачиваю видео…', '⬇️ Downloading the video…'),
 }
 PROCESSING = ('⚙️ Обрабатываю файл…', '⚙️ Processing the file…')

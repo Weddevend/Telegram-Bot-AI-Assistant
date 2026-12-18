@@ -15,6 +15,7 @@ python-docx>=1.1,<2
 img2pdf>=0.6,<1
 opencv-python-headless>=4.11,<5
 rembg[cpu]>=2.0.67,<3
+psutil>=6
 openai-whisper>=20250625
 yt-dlp[default]>=2025.11.12
 pytest>=8,<10

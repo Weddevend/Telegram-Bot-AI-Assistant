@@ -106,13 +106,31 @@ def build_tools(ws: Workspace, llm):
         return {**result, 'original_bytes': src.stat().st_size}
 
     @safe
-    def remove_background(file_id: str) -> dict:
-        """Remove an uploaded image's background locally; return transparent PNG."""
+    def remove_background(file_id: str, color: str = '') -> dict:
+        """Cut the person or object out of a photo locally. Returns a transparent PNG.
+        Set color (white, black, #RRGGBB) only if the user asks for a plain background of that colour."""
+        from PIL import Image, ImageColor
+        from .background import BEST, choose_model
         image(file_id)  # validate dimensions before model inference
-        out = ws.allocate('.png')
-        # Run inference in a timeout-controlled process; first use downloads model weights.
-        run_worker('background', ws.get(file_id), out, 600)
-        return ws.publish(out, named(file_id, '_no_background.png'))
+        if color:
+            try:
+                fill = ImageColor.getrgb(color)[:3]
+            except ValueError:
+                raise ToolError('Use a colour name such as white or a code such as #RRGGBB.') from None
+        source, out = ws.get(file_id), ws.allocate('.png')
+        best = choose_model() == BEST
+        try:
+            run_worker('background-best' if best else 'background-light', source, out, 900)
+        except ToolError as exc:
+            if not best or str(exc).startswith('No clear'):
+                raise
+            # The accurate model needs about 7 GB of memory and can be stopped by the system.
+            run_worker('background-light', source, out, 900)
+        if color:
+            with Image.open(out) as cut:
+                cut = cut.convert('RGBA')
+                Image.alpha_composite(Image.new('RGBA', cut.size, (*fill, 255)), cut).convert('RGB').save(out)
+        return ws.publish(out, named(file_id, '_new_background.png' if color else '_no_background.png'))
 
     @safe
     def compress_image(file_id: str, quality: int = 75) -> dict:

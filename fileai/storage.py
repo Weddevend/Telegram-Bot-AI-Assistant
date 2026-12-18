@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 HEAVY_JOBS = threading.BoundedSemaphore(2)
 
 
+NO_SUBJECT_CODE = 3  # exit code of fileai.worker when a photo has nothing to cut out
+
+
 class ToolError(ValueError):
     """An error whose text is written by this app and is safe to show to the model and user."""
 
@@ -175,7 +178,11 @@ def run(args: list[str], timeout=300, cwd=None):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except FileNotFoundError:
         raise ToolError('Required executable missing. Run python -m fileai.doctor.') from None
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == NO_SUBJECT_CODE:
+            raise ToolError('No clear person or object was found in this photo.') from None
+        raise ToolError('Processing failed or timed out. Check file format and dependencies.') from None
+    except subprocess.TimeoutExpired:
         raise ToolError('Processing failed or timed out. Check file format and dependencies.') from None
 
 
