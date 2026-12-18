@@ -188,6 +188,21 @@ def test_local_storage_survives_restart(tmp_path):
 
 # --- Telegram dialogs
 
+def test_telegram_error_logs_safe_details(monkeypatch, caplog):
+    import fileai.bot as bot
+    from telegram.error import Conflict
+
+    monkeypatch.setattr(bot, 'make_llm', lambda settings: None)
+    app = bot.build_app(SimpleNamespace(token='123:test', user_id=None, tracing=False, storage='local'))
+    handler = next(iter(app.error_handlers))
+    error = Conflict('https://api.telegram.org/bot123:secret/getUpdates')
+    asyncio.run(handler(None, SimpleNamespace(error=error)))
+    assert 'Conflict [polling;' in caplog.text
+    assert 'stop other instances' in caplog.text
+    assert '123:secret' not in caplog.text
+    assert 'getUpdates' not in caplog.text
+
+
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
     """A bot with local storage. send() delivers an update, replies collects the bot's messages."""
