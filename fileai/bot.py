@@ -4,14 +4,23 @@ import json
 import os
 import re
 from collections import OrderedDict
+from contextlib import suppress
 from pathlib import Path
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
+from secrets import token_hex
+from psycopg import OperationalError
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import Conflict
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from .agent import FileAgent, make_llm
 from .config import Settings
+from .llm import RATE_LIMIT
 from .postgres import PostgresWorkspace, UserDatabases
-from .storage import MAX_INPUT, EXTENSIONS
+from .storage import MAX_INPUT, EXTENSIONS, ROOT, LocalWorkspace
+from .texts import ACTIONS, BUTTONS, PROCESSING, TOOLS, bot_language, language, text as t
 from .tracing import PrivateTrace
+
+ALBUM_DELAY = 2.0  # seconds to wait for the other files of a media group
+YES = {'да', 'удали', 'удаляй', 'подтверждаю', 'yes', 'ok', 'ок', 'delete'}
 
 
 # Only an entire direct text message can erase data. Never let an LLM, a
@@ -41,15 +50,40 @@ def is_owner(update, user_id):
                 and (user_id is None or sender.id == user_id))
 
 
+class Session:
+    """State of one Telegram user. The lock keeps that user's requests in order."""
+
+    def __init__(self, workspace, agent):
+        self.ws, self.agent = workspace, agent
+        self.lock = asyncio.Lock()
+        self.albums = {}          # media_group_id -> uploaded file IDs
+        self.confirm_key = None   # identifies the buttons of the current confirmation
+        self.question = None      # the message with those buttons
+
+
 def build_app(settings):
-    databases = UserDatabases(os.environ.get('DATABASE_URL') or 'dbname=fileai')
+    local = getattr(settings, 'storage', 'postgres') == 'local'
+    databases = None if local else UserDatabases(os.environ.get('DATABASE_URL') or 'dbname=fileai')
     llm = make_llm(settings)
     trace = PrivateTrace(settings.tracing)
 
     async def initialize(application):
-        await asyncio.to_thread(databases.initialize)
+        if databases:
+            try:
+                await asyncio.to_thread(databases.initialize)
+            except OperationalError:
+                # The original text can contain the address and user name of the database.
+                raise SystemExit(
+                    'Cannot connect to PostgreSQL. Either add the line STORAGE=local to .env (no database needed), '
+                    'or fix DATABASE_URL: postgresql://USER:PASSWORD@localhost:5432/fileai') from None
+        with suppress(Exception):  # the command menu is cosmetic
+            await application.bot.set_my_commands([
+                ('start', 'What the bot can do'), ('files', 'My files'), ('reset', 'Delete all my data')]
+                if bot_language() != 'ru' else
+                [('start', 'Что умеет бот'), ('files', 'Мои файлы'), ('reset', 'Удалить все мои данные')])
 
-    app = (Application.builder().token(settings.token).concurrent_updates(False)
+    # Different users are served in parallel; Session.lock keeps one user's requests in order.
+    app = (Application.builder().token(settings.token).concurrent_updates(16)
            .post_init(initialize).build())
 
     sessions = OrderedDict()
@@ -58,51 +92,82 @@ def build_app(settings):
         if sender_id in sessions:
             sessions.move_to_end(sender_id)
         else:
-            ws = PostgresWorkspace(databases, sender_id)
-            sessions[sender_id] = ws, FileAgent(ws, llm)
-            if len(sessions) > 64:
-                sessions.popitem(last=False)
+            ws = (LocalWorkspace(ROOT / 'storage' / str(sender_id)) if local
+                  else PostgresWorkspace(databases, sender_id))
+            sessions[sender_id] = Session(ws, FileAgent(ws, llm, english_only=bot_language() == 'en'))
+            idle = [key for key, s in sessions.items() if not s.lock.locked() and key != sender_id]
+            if len(sessions) > 64 and idle:
+                sessions.pop(idle[0])
         return sessions[sender_id]
 
     async def start(update, context):
         if not is_owner(update, settings.user_id):
             return
-        await update.message.reply_text(
-            'FileAI ready. Upload a file, then describe the task. /files lists file IDs; '
-            '/reset or «очисти БД» immediately deletes your files and memory. Files expire after 24h (checked on requests/startup). '
-            'Chat and requested summaries go to OpenRouter. Media processing is local; '
-            'YouTube requires internet.')
+        await update.message.reply_text(t('start', language(update.effective_user)))
 
     async def reset(update, context):
         if not is_owner(update, settings.user_id):
             return
-        message = update.message
+        message, lang = update.message, language(update.effective_user)
         if getattr(message, 'forward_origin', None) or getattr(message, 'via_bot', None):
             return
         if getattr(context, 'args', None):
-            await message.reply_text('Для удаления всех своих данных отправь /reset отдельным сообщением.')
+            await message.reply_text(t('reset_alone', lang))
             return
         sender_id = update.effective_user.id
         try:
-            ws, agent = session(sender_id)
-            count = await asyncio.to_thread(ws.reset)
+            current = session(sender_id)
+            async with current.lock:
+                count = await asyncio.to_thread(current.ws.reset)
+                current.agent.cancel()
+                current.agent.history.clear()
+                current.confirm_key = None
+                sessions.pop(sender_id, None)
         except Exception:
-            await message.reply_text('Не удалось завершить очистку. Повтори /reset.')
+            await message.reply_text(t('reset_failed', lang))
             return
-        agent.history.clear()
-        sessions.pop(sender_id)
-        await message.reply_text(
-            f'Удалено файлов: {count}. Бот забыл историю диалога и удалил привязку к базе. '
-            'Сообщения в Telegram и записи внешних сервисов сохраняются.')
+        await message.reply_text(t('reset_done', lang, count=count))
 
     async def files(update, context):
-        if is_owner(update, settings.user_id):
-            ws, _ = session(update.effective_user.id)
-            ws.cleanup()
-            rows = ws.recent()
-            lines = [f'{file_id}  {name[:28]}' for file_id, name in rows]
-            for offset in range(0, len(lines) or 1, 30):
-                await update.message.reply_text('\n'.join(lines[offset:offset+30]) or 'No files.')
+        if not is_owner(update, settings.user_id):
+            return
+        current = session(update.effective_user.id)
+        async with current.lock:
+            current.ws.cleanup()
+            rows = current.ws.recent()
+        lines = [f'{name[:60]}\n   {file_id}' for file_id, name in rows]
+        for offset in range(0, len(lines) or 1, 30):
+            await update.message.reply_text('\n'.join(lines[offset:offset+30])
+                                            or t('no_files', language(update.effective_user)))
+
+    async def upload(current, message, lang):
+        """Store the attachment. Returns its ID, or None after telling the user what went wrong."""
+        media = message.document or message.video or message.audio or message.voice
+        extension = None
+        if message.photo:
+            media, extension = message.photo[-1], '.jpg'
+        name = getattr(media, 'file_name', None)
+        extension = extension or Path(name or '').suffix.lower()
+        extension = extension or ('.ogg' if message.voice else '.mp4' if message.video else '')
+        if extension not in EXTENSIONS or not media.file_size or media.file_size > MAX_INPUT:
+            await message.reply_text(t('unsupported', lang))
+            return None
+        path = None
+        try:
+            path = current.ws.allocate(extension)
+            remote = await media.get_file()
+            await remote.download_to_drive(path)
+            if path.stat().st_size > MAX_INPUT:
+                raise ValueError('Oversized upload')
+            name = name or f'{"photo" if message.photo else "recording"}_{message.message_id}{extension}'
+            current.ws.store(path, name, message.message_id)
+        except Exception:
+            if path:
+                path.unlink(missing_ok=True)
+            await message.reply_text(t('upload_failed', lang))
+            return None
+        current.ws.clear_cache()
+        return path.name, name
 
     async def handle(update, context):
         if not is_owner(update, settings.user_id):
@@ -113,72 +178,160 @@ def build_app(settings):
         if is_reset_request(message):
             await reset(update, context)
             return
-        ws, agent = session(update.effective_user.id)
-        ws.cleanup()
-        ws.deliveries.clear()
+        lang = language(update.effective_user)
+        current = session(update.effective_user.id)
         text = (message.text or message.caption or '')[:12000]
-        media = message.document or message.video or message.audio or message.voice
-        extension = None
-        if message.photo:
-            media, extension = message.photo[-1], '.jpg'
-        if media:
-            extension = extension or Path(getattr(media, 'file_name', '') or '').suffix.lower()
-            extension = extension or ('.ogg' if message.voice else '.mp4' if message.video else '')
-            if extension not in EXTENSIONS or not media.file_size or media.file_size > MAX_INPUT:
-                await message.reply_text('Unsupported file or size above 20 MB. Use a smaller supported document/image/audio/video.')
-                return
-            path = ws.allocate(extension)
-            try:
-                remote = await media.get_file()
-                await remote.download_to_drive(path)
-                if path.stat().st_size > MAX_INPUT:
-                    raise ValueError('Oversized upload')
-                ws.store(path, getattr(media, 'file_name', None) or path.name, message.message_id)
-            except Exception:
-                path.unlink(missing_ok=True)
-                await message.reply_text('Upload failed. Try a smaller file.')
-                return
-            path.unlink(missing_ok=True)
-            await message.reply_text(f'Uploaded file ID: {path.name}')
-            if not text:
-                agent.history.messages = agent.history.messages[-10:]
-                agent.history.add_user_message(f'Uploaded file ID: {path.name}')
-                agent.history.add_ai_message('File received. Awaiting an operation.')
-                return
-            text += f'\nUploaded file ID: {path.name}'
+        has_media = bool(message.document or message.video or message.audio or message.voice or message.photo)
+        uploaded = []
+        if has_media:
+            async with current.lock:
+                current.ws.cleanup()
+                stored = await upload(current, message, lang)
+                if not stored:
+                    return
+                uploaded = [stored[0]]
+                album = getattr(message, 'media_group_id', None)
+                if album:
+                    current.albums.setdefault(album, []).append((message.message_id, stored[0]))
+                if not text:
+                    history = current.agent.history
+                    history.messages = history.messages[-10:]
+                    history.add_user_message(f'Uploaded file ID: {stored[0]} ({stored[1]})')
+                    history.add_ai_message('File received. Awaiting an operation.')
+                    if not album:
+                        buttons = [InlineKeyboardButton(ACTIONS[a][lang], callback_data=f'do:{a}:{stored[0]}')
+                                   for a in BUTTONS.get(Path(stored[0]).suffix, ())]
+                        await message.reply_text(t('received', lang, name=stored[1], id=stored[0]),
+                                                 reply_markup=InlineKeyboardMarkup([buttons]))
+                    return
+            if album:
+                # Only one item of an album has the caption; let the other files arrive first.
+                await asyncio.sleep(ALBUM_DELAY)
+                uploaded = [file_id for _, file_id in sorted(current.albums.pop(album, []))] or uploaded
+            text += ''.join(f'\nUploaded file ID: {file_id}' for file_id in uploaded)
         if not text:
             return
-        try:
-            await message.reply_text('Processing…')
+        async with current.lock:
+            current.ws.cleanup()
+            if current.confirm_key and not has_media and text.strip().casefold().rstrip('.!') in YES:
+                await answer_confirmation(current, message, lang, True)
+                return
             reply = getattr(message, 'reply_to_message', None)
             reply_has_file = reply and any(getattr(reply, kind, None) for kind in
                                            ('document', 'audio', 'voice', 'photo', 'video'))
-            rows = ws.recent(reply.message_id if reply_has_file and not media else None)
-            if reply_has_file and not media and not rows:
-                await message.reply_text('This file is unavailable. Please upload it again.')
+            rows = current.ws.recent(reply.message_id if reply_has_file and not has_media else None)
+            if reply_has_file and not has_media and not rows:
+                await message.reply_text(t('file_missing', lang))
                 return
-            def process():
-                with trace.request():
-                    return agent.invoke(text, file_context=json.dumps(rows, ensure_ascii=False))
-            answer = await asyncio.to_thread(process)
-            for offset in range(0, min(len(answer), 24000), 3500):
-                await message.reply_text(answer[offset:offset+3500])
+            await ask(current, message, lang, text, rows)
+
+    async def ask(current, message, lang, text, rows):
+        await close_question(current)
+        context = json.dumps(rows[:20], ensure_ascii=False)
+        await work(current, message, lang, lambda progress: current.agent.run(text, context, progress))
+
+    async def answer_confirmation(current, message, lang, approved):
+        await close_question(current)
+        await work(current, message, lang, lambda progress: current.agent.resume(approved, progress))
+
+    async def close_question(current):
+        """A confirmation is valid once; a new request cancels it."""
+        question, current.question, current.confirm_key = current.question, None, None
+        if question:
+            with suppress(Exception):
+                await question.edit_reply_markup(None)
+
+    async def work(current, message, lang, job):
+        """Run the agent in a thread, show progress, then send the answer and the created files."""
+        ws, loop = current.ws, asyncio.get_running_loop()
+        ws.deliveries.clear()
+        status = await message.reply_text(t('working', lang))
+
+        async def show(line):
+            with suppress(Exception):
+                await status.edit_text(line)
+
+        def progress(kind, name):
+            line = t('checking', lang) if kind == 'review' else TOOLS.get(name, PROCESSING)[lang]
+            asyncio.run_coroutine_threadsafe(show(line), loop)
+
+        def process():
+            with trace.request():
+                return job(progress)
+
+        try:
+            result = await asyncio.to_thread(process)
+            if result.confirm:
+                current.confirm_key = token_hex(8)
+                current.question = await message.reply_text(
+                    t('confirm', lang, files='\n'.join('• ' + name for name in result.confirm[:30])),
+                    reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton(t('yes', lang), callback_data=f'ok:{current.confirm_key}'),
+                        InlineKeyboardButton(t('no', lang), callback_data=f'no:{current.confirm_key}')]]))
+            else:
+                for offset in range(0, min(len(result.text), 24000), 3500):
+                    await message.reply_text(result.text[offset:offset+3500])
             for file_id in dict.fromkeys(ws.deliveries):
                 with ws.get(file_id).open('rb') as stream:
-                    sent = await message.reply_document(stream, filename=file_id, read_timeout=120, write_timeout=120)
+                    sent = await message.reply_document(stream, filename=ws.label(file_id),
+                                                        read_timeout=120, write_timeout=120)
                 ws.link_delivery(file_id, sent.message_id)
-        except Exception:
-            await message.reply_text('Request failed. Check model availability, dependencies and file format. No private error details were logged.')
+        except RATE_LIMIT:
+            await message.reply_text(t('rate_limit', lang))
+        except Exception as exc:
+            # The type is enough to debug; the message may contain user data.
+            logging.getLogger('fileai').error('Request failed: %s', type(exc).__name__)
+            await message.reply_text(t('failed', lang))
         finally:
+            with suppress(Exception):
+                await status.delete()
             ws.clear_cache()
             ws.deliveries.clear()
 
+    async def button(update, context):
+        if not is_owner(update, settings.user_id):
+            return
+        query, lang = update.callback_query, language(update.effective_user)
+        kind, _, value = (query.data or '').partition(':')
+        current = session(update.effective_user.id)
+        async with current.lock:
+            if kind in {'ok', 'no'}:
+                valid = bool(current.confirm_key) and value == current.confirm_key
+                await query.answer(None if valid else t('expired', lang))
+                if valid:
+                    await answer_confirmation(current, query.message, lang, kind == 'ok')
+                return
+            action, _, file_id = value.partition(':')
+            current.ws.cleanup()
+            rows = current.ws.recent()
+            chosen = [row for row in rows if row[0] == file_id]
+            if kind != 'do' or action not in ACTIONS or not chosen:
+                await query.answer(t('file_missing', lang))
+                return
+            await query.answer()
+            text = f'{ACTIONS[action][2 + lang]}\nUploaded file ID: {file_id}'
+            await ask(current, query.message, lang, text, chosen + [r for r in rows if r not in chosen])
+
     async def error_handler(update, context):
-        # Never log Telegram request URLs: they contain the bot token.
-        logging.getLogger('fileai').error('Telegram handler failed; details suppressed.')
+        # Never log the exception message or Telegram request URLs: they may contain
+        # the bot token or user data. The exception type and code location are safe.
+        error = context.error
+        location = 'outside fileai'
+        tb = getattr(error, '__traceback__', None)
+        while tb is not None:
+            frame = tb.tb_frame
+            if frame.f_globals.get('__name__', '').startswith('fileai.'):
+                location = f'{frame.f_globals["__name__"]}:{tb.tb_lineno}'
+            tb = tb.tb_next
+        logger = logging.getLogger('fileai')
+        logger.error('Telegram handler failed: %s [%s; %s].', type(error).__name__,
+                     'polling' if update is None else 'update', location)
+        if isinstance(error, Conflict):
+            logger.error('Telegram polling conflict: stop other instances using this token and check for an active webhook.')
 
     for name, handler in [('start', start), ('help', start), ('reset', reset), ('files', files)]:
         app.add_handler(CommandHandler(name, handler))
+    app.add_handler(CallbackQueryHandler(button))
     app.add_handler(MessageHandler(~filters.COMMAND & (filters.TEXT | filters.ATTACHMENT), handle))
     app.add_error_handler(error_handler)
     return app
@@ -186,8 +339,11 @@ def build_app(settings):
 
 def main():
     logging.basicConfig(level=logging.CRITICAL)
+    logging.getLogger('fileai').setLevel(logging.ERROR)
     try:
         settings = Settings.load()
+        bot_language()  # stop now if the value in .env is wrong
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
-    build_app(settings).run_polling(allowed_updates=[Update.MESSAGE], drop_pending_updates=True)
+    build_app(settings).run_polling(allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY],
+                                    drop_pending_updates=True)
