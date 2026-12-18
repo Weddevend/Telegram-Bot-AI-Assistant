@@ -106,8 +106,8 @@ def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatc
     agents = {}
     original = bot.FileAgent
 
-    def make_agent(ws, llm):
-        agents[ws.owner] = original(ws, llm)
+    def make_agent(ws, llm, **kwargs):
+        agents[ws.owner] = original(ws, llm, **kwargs)
         return agents[ws.owner]
 
     monkeypatch.setattr(bot, 'FileAgent', make_agent)
@@ -145,7 +145,7 @@ def test_private_chats_do_not_share_history_files_or_reset(databases, monkeypatc
         assert databases.lookup(101) is None
         assert not agents[101].history.messages
         assert b in agents[202].history.messages[0].content
-        assert await send(101, 'files') == 'No files.'
+        assert (await send(101, 'files')).startswith('Файлов нет')
         assert b in await send(202, 'files')
         assert 'Удалено файлов: 0' in await send(101, text='очисти бд')
         assert databases.lookup(101) is None
@@ -179,3 +179,24 @@ def test_clear_user_erases_results_and_binding_before_reuse(databases):
         second.get(output.name)
     assert first.reset() == 0
     assert PostgresWorkspace(databases, 202).get(path.name).read_bytes() == b'another user'
+
+
+def test_agent_deletes_one_file_by_name_after_confirmation(databases):
+    import json
+    from langchain_core.messages import AIMessage
+    from fileai.agent import FileAgent
+    from fileai.demo import DemoModel
+
+    ws = PostgresWorkspace(databases, 77)
+    for number, name in enumerate(('old.txt', 'keep.txt'), 1):
+        path = ws.allocate('.txt')
+        path.write_bytes(name.encode())
+        ws.store(path, name, number)
+    ws.clear_cache()
+    call = {'name': 'delete_files', 'args': {'file_ids': ['OLD.txt']}, 'id': '1', 'type': 'tool_call'}
+    agent = FileAgent(ws, DemoModel(responses=[AIMessage('', tool_calls=[call]), AIMessage('Done'), AIMessage('PASS')]))
+    assert agent.run('delete old.txt', json.dumps(ws.recent())).confirm == ['old.txt']
+    assert len(ws.recent()) == 2
+    assert agent.resume(True).text == 'Done'
+    assert [name for _, name in ws.recent()] == ['keep.txt']
+    assert ws.get('keep.txt').read_bytes() == b'keep.txt'
