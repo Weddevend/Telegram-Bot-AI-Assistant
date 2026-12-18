@@ -1,4 +1,4 @@
-"""The document collection of the evaluation: 17 files of a fictional print shop.
+"""The document collection of the evaluation: 18 files of a fictional print shop.
 
 The texts were written for this project, so every correct answer is known. Files are generated, not stored
 in git. To look at them: python -m evaluation.corpus some_folder
@@ -30,11 +30,11 @@ PDFS = {
                         'Total: 48,500 KZT (VAT not included)\nDue date: 14 September 2026'],
     'invoice_102.pdf': ['INVOICE No. 102\nBuyer: Cafe Alma\nMenu printing, 300 pcs\n'
                         'Total: 126,000 KZT (VAT not included)\nDue date: 5 September 2026'],
-    'vacation_policy_ru.pdf': [
-        'ПОЛОЖЕНИЕ ОБ ОТПУСКАХ\nЕжегодный оплачиваемый отпуск сотрудника составляет 24 календарных дня.\n'
-        'Заявление подаётся не позднее чем за 14 дней до начала отпуска.',
-        'ПЕРЕНОС ОТПУСКА\nНа следующий год можно перенести не более 10 календарных дней.\n'
-        'Перенос согласует руководитель отдела.'],
+    'vacation_policy.pdf': [
+        'ANNUAL LEAVE POLICY\nEmployees receive 24 calendar days of paid leave each year.\n'
+        'Submit a leave request at least 14 days before the first day of leave.',
+        'LEAVE CARRYOVER\nEmployees may carry over up to 10 calendar days of unused leave to the next year.\n'
+        'The department head must approve the carryover.'],
 }
 DOCX = {
     'invoice_103.docx': ['INVOICE No. 103', 'Buyer: Fitness club Tau', 'Posters A2, 50 pcs',
@@ -42,10 +42,10 @@ DOCX = {
     'equipment.docx': ['Equipment to buy in 2027', [
         ('Item', 'Quantity', 'Price per unit, KZT'), ('Plotter', '1', '890,000'),
         ('Laptop', '4', '310,000'), ('Monitor', '6', '72,000')], 'Prepared by the purchasing department.'],
-    'report_2026_ru.docx': [
-        'Отчёт о продажах за 2026 год', 'Выручка: I квартал 8,4 млн тенге, II квартал 9,1 млн тенге, '
-        'III квартал 7,6 млн тенге.', 'Снижение в III квартале связано с ремонтом плоттера и отменой '
-        'крупного заказа школы № 45.'],
+    'report_2026.docx': [
+        'Sales report for 2026',
+        'Revenue was 8.4 million KZT in Q1, 9.1 million KZT in Q2 and 7.6 million KZT in Q3.',
+        'Revenue fell in Q3 because the plotter needed repairs and School No. 45 cancelled a large order.'],
 }
 TXT = {
     'meeting_notes.txt': 'Meeting notes, 5 October 2026\nDana sends the price list to clients by 12 October.\n'

@@ -1,0 +1,174 @@
+{
+  "request": {
+    "id": "T38",
+    "split": "test",
+    "text": "Find the invoices with the earliest and latest payment deadlines. Combine only those two original invoices into a PDF, latest due date first. Tell me their combined total before VAT in KZT.",
+    "expected": "Two-page PDF: 103 (21 September) then 102 (5 September). The answer gives 73,250 + 126,000 = 199,250 KZT.",
+    "min_tools": 4,
+    "checks": [
+      {
+        "file": ".pdf",
+        "page_patterns": [
+          "(?s)\\b103\\b.*\\b73250\\b",
+          "(?s)\\b102\\b.*\\b126000\\b"
+        ]
+      },
+      {
+        "answer": "(?<!\\d)199250(?!\\d)"
+      }
+    ]
+  },
+  "run": {
+    "model": "claude-haiku-5-5",
+    "repeat": 0,
+    "task": "T38",
+    "setup": "full",
+    "solved": true,
+    "failed_checks": [],
+    "answer": "The invoices with the earliest and latest deadlines are:\n\n- Earliest: invoice 102 (Cafe Alma), due 5 September 2026, 126,000 KZT\n- Latest: invoice 103 (Fitness club Tau), due 21 September 2026, 73,250 KZT\n\nInvoice 101 (due 14 September) is not included.\n\nI merged them into one 2-page PDF, latest due date first: invoice 103, then invoice 102. Invoice 103 was a DOCX, so I converted it to PDF before merging. The original file is unchanged.\n\nCombined total before VAT: 199,250 KZT.",
+    "created_files": [
+      "invoice_103.pdf",
+      "merged.pdf"
+    ],
+    "crash": null,
+    "steps": 7,
+    "llm_calls": 5,
+    "tool_calls": 6,
+    "rejected_drafts": 0,
+    "seconds": 17.0,
+    "trace": [
+      {
+        "type": "llm",
+        "text": "",
+        "tool_calls": [
+          {
+            "name": "read_document",
+            "args": {
+              "file_id": "f4adf220afcb4c54ada049a98108c69e.pdf"
+            }
+          },
+          {
+            "name": "read_document",
+            "args": {
+              "file_id": "c99757c1b0a045039c81693e4741465d.pdf"
+            }
+          },
+          {
+            "name": "read_document",
+            "args": {
+              "file_id": "b92f072b8f8e4fa88cb4b6eca19708c0.docx"
+            }
+          }
+        ]
+      },
+      {
+        "type": "tool",
+        "name": "read_document",
+        "args": {
+          "file_id": "f4adf220afcb4c54ada049a98108c69e.pdf"
+        },
+        "ok": true,
+        "result": "{\"ok\": true, \"result\": {\"name\": \"invoice_101.pdf\", \"pages\": 1, \"section\": 1, \"sections\": 1, \"text\": \"INVOICE No. 101\\nBuyer: School No. 45\\nToner cartridges, 5 pcs\\nTotal: 48,500 KZT (VAT not included)\\nDue date: 14 September 2026\\n\"}}",
+        "seconds": 0.02
+      },
+      {
+        "type": "tool",
+        "name": "read_document",
+        "args": {
+          "file_id": "c99757c1b0a045039c81693e4741465d.pdf"
+        },
+        "ok": true,
+        "result": "{\"ok\": true, \"result\": {\"name\": \"invoice_102.pdf\", \"pages\": 1, \"section\": 1, \"sections\": 1, \"text\": \"INVOICE No. 102\\nBuyer: Cafe Alma\\nMenu printing, 300 pcs\\nTotal: 126,000 KZT (VAT not included)\\nDue date: 5 September 2026\\n\"}}",
+        "seconds": 0.0
+      },
+      {
+        "type": "tool",
+        "name": "read_document",
+        "args": {
+          "file_id": "b92f072b8f8e4fa88cb4b6eca19708c0.docx"
+        },
+        "ok": true,
+        "result": "{\"ok\": true, \"result\": {\"name\": \"invoice_103.docx\", \"pages\": 1, \"section\": 1, \"sections\": 1, \"text\": \"INVOICE No. 103\\nBuyer: Fitness club Tau\\nPosters A2, 50 pcs\\nTotal: 73,250 KZT (VAT not included)\\nDue date: 21 September 2026\"}}",
+        "seconds": 0.02
+      },
+      {
+        "type": "llm",
+        "text": "",
+        "tool_calls": [
+          {
+            "name": "docx_to_pdf",
+            "args": {
+              "file_id": "b92f072b8f8e4fa88cb4b6eca19708c0.docx"
+            }
+          }
+        ]
+      },
+      {
+        "type": "tool",
+        "name": "docx_to_pdf",
+        "args": {
+          "file_id": "b92f072b8f8e4fa88cb4b6eca19708c0.docx"
+        },
+        "ok": true,
+        "result": "{\"ok\": true, \"result\": {\"file_id\": \"54bb3127cad548e9a6027a3cd296752c.pdf\", \"name\": \"invoice_103.pdf\", \"bytes\": 31444}}",
+        "seconds": 9.36
+      },
+      {
+        "type": "llm",
+        "text": "",
+        "tool_calls": [
+          {
+            "name": "merge_pdfs",
+            "args": {
+              "file_ids": [
+                "54bb3127cad548e9a6027a3cd296752c.pdf",
+                "c99757c1b0a045039c81693e4741465d.pdf"
+              ]
+            }
+          },
+          {
+            "name": "calculate",
+            "args": {
+              "expression": "126000+73250"
+            }
+          }
+        ]
+      },
+      {
+        "type": "tool",
+        "name": "merge_pdfs",
+        "args": {
+          "file_ids": [
+            "54bb3127cad548e9a6027a3cd296752c.pdf",
+            "c99757c1b0a045039c81693e4741465d.pdf"
+          ]
+        },
+        "ok": true,
+        "result": "{\"ok\": true, \"result\": {\"file_id\": \"ce2dfeab68e44a4aa2056c173e5423c1.pdf\", \"name\": \"merged.pdf\", \"bytes\": 77012, \"pages\": 2}}",
+        "seconds": 0.02
+      },
+      {
+        "type": "tool",
+        "name": "calculate",
+        "args": {
+          "expression": "126000+73250"
+        },
+        "ok": true,
+        "result": "{\"ok\": true, \"result\": {\"result\": 199250}}",
+        "seconds": 0.0
+      },
+      {
+        "type": "llm",
+        "text": "The invoices with the earliest and latest deadlines are:\n\n- Earliest: invoice 102 (Cafe Alma), due 5 September 2026, 126,000 KZT\n- Latest: invoice 103 (Fitness club Tau), due 21 September 2026, 73,250 KZT\n\nInvoice 101 (due 14 September) is not included.\n\nI merged them into one 2-page PDF, latest due date first: invoice 103, then invoice 102. Invoice 103 was a DOCX, so I converted it to PDF before merging. The original file is unchanged.\n\nCombined total before VAT: 199,250 KZT.",
+        "tool_calls": []
+      },
+      {
+        "type": "review",
+        "passed": true,
+        "problem": "",
+        "draft": "The invoices with the earliest and latest deadlines are:\n\n- Earliest: invoice 102 (Cafe Alma), due 5 September 2026, 126,000 KZT\n- Latest: invoice 103 (Fitness club Tau), due 21 September 2026, 73,250 KZT\n\nInvoice 101 (due 14 September) is not included.\n\nI merged them into one 2-page PDF, latest due date first: invoice 103, then invoice 102. Invoice 103 was a DOCX, so I converted it to PDF before merging. The original file is unchanged.\n\nCombined total before VAT: 199,250 KZT.",
+        "skipped": null
+      }
+    ]
+  }
+}

@@ -1,6 +1,19 @@
 # Verification record
 
-## LangGraph version (18 December 2026)
+## English edition
+
+The English edition contains six development tasks and 38 test tasks. Each scripted reference
+passed the grader, and each empty response failed. The notebook executed offline and verified
+all 40 diagnostic references. Its model scores describe the original bilingual experiment.
+No new paid model runs were used to test the translation.
+
+On Windows with Python 3.12, 193 tests passed and nine were skipped. Eight require a disposable
+PostgreSQL database and one requires a model download. Windows denied the symbolic link creation
+required by `test_symlink_block` (error 1314), so that test failed before the assertion.
+
+The following entries describe earlier builds.
+
+## Earlier LangGraph version (18 December 2026)
 
 Checked on Linux with Python 3.12:
 

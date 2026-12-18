@@ -26,7 +26,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 
 from .llm import RATE_LIMIT, make_llm  # noqa: F401  (make_llm is imported from here)
-from .prompts import ENGLISH, FEEDBACK, FILES, NO_TOOLS, REVIEW, SYSTEM
+from .prompts import FEEDBACK, FILES, NO_TOOLS, REVIEW, SYSTEM
 from .storage import ToolError
 from .tools import NEEDS_CONFIRMATION, build_tools
 
@@ -34,24 +34,19 @@ MODES = ('none', 'simple', 'full')
 MAX_TURNS = 12       # LLM turns in the agent node per request
 MAX_REVISIONS = 2    # how many times the review may send the draft back
 MAX_SECONDS = 1100
-LIMIT_TEXT = {'ru': 'Не удалось закончить задачу за отведённое число шагов. Попробуй разбить её на части.',
-              'en': 'I could not finish this within the step limit. Try splitting the task into parts.'}
+LIMIT_TEXT = 'I could not finish this within the step limit. Try splitting the task into parts.'
 
 WATERMARK_TEXT = {
-    'ru': {'no_file': 'Пришли фото или видео для обработки.',
-           'wrong_file': 'Ответь на фото или видео, которое нужно обработать.',
-           'done': 'Готово, отправляю обработанный файл.',
-           'not_found': 'Не удалось автоматически распознать водяной знак. Исходный файл сохранён.'},
-    'en': {'no_file': 'Send a photo or video to process.',
-           'wrong_file': 'Reply to the photo or video that should be processed.',
-           'done': 'Done, sending the processed file.',
-           'not_found': 'The watermark could not be detected automatically. The original file is kept.'}}
+    'no_file': 'Send a photo or video to process.',
+    'wrong_file': 'Reply to the photo or video that should be processed.',
+    'done': 'Done, sending the processed file.',
+    'not_found': 'The watermark could not be detected automatically. The original file is kept.',
+}
 
 # Only short, standalone requests can skip the language model.
 WATERMARK_REQUEST = re.compile(
-    r'(?:пожалуйста,?\s+)?(?:удали|убери|удалить|убрать|сотри)\s+'
-    r'(?:водяно[йи]\s+знак|водяные\s+знаки|в[ао]термарк(?:у)?|watermark)'
-    r'(?:\s+(?:с|на)\s+(?:фото|видео|картинке|картинки))?(?:,?\s+пожалуйста)?'
+    r'(?:please,?\s+)?(?:remove|erase|delete)\s+(?:(?:a|the|this)\s+)?watermarks?'
+    r'(?:\s+(?:from|on)\s+(?:(?:the|this|my)\s+)?(?:photo|image|picture|video))?(?:,?\s+please)?'
 )
 
 
@@ -102,13 +97,11 @@ def text_of(message) -> str:
 
 
 class FileAgent:
-    def __init__(self, workspace, llm, mode='full', english_only=False):
-        """english_only: answer in English whatever language the user writes in."""
+    def __init__(self, workspace, llm, mode='full'):
         if mode not in MODES:
             raise ValueError(f'mode must be one of {MODES}')
         self.workspace = workspace
         self.mode = mode
-        self.english_only = english_only
         self.history = History()
         self.tools = {tool.name: tool for tool in build_tools(workspace, llm)}
         self.llm = llm
@@ -143,8 +136,8 @@ class FileAgent:
     def _agent(self, state):
         if state['turns'] >= MAX_TURNS or time.monotonic() > self.deadline:
             self._log('limit', turns=state['turns'])
-            return {'messages': [AIMessage(LIMIT_TEXT[self.language])], 'turns': state['turns'] + 1}
-        system = SYSTEM + (NO_TOOLS if self.mode == 'none' else '') + (ENGLISH if self.english_only else '')
+            return {'messages': [AIMessage(LIMIT_TEXT)], 'turns': state['turns'] + 1}
+        system = SYSTEM + (NO_TOOLS if self.mode == 'none' else '')
         # Some APIs accept one system message only, and Claude rejects an empty assistant message.
         prompt = [SystemMessage(system + '\n' + FILES.format(files=self.files)), *self.past,
                   *[m for m in state['messages'] if not isinstance(m, AIMessage) or m.tool_calls or text_of(m)]]
@@ -257,7 +250,6 @@ class FileAgent:
         self.past = [type(m)(m.content[:12000]) for m in self.history.messages[-12:]]
         self.history.messages = self.history.messages[-12:]
         self.request, self.files = text, file_context
-        self.language = 'ru' if re.search('[а-яё]', text, re.I) and not self.english_only else 'en'
         self.on_event = on_event
         self.trace, self.failed, self.counter = [], Counter(), LLMCounter()
         self.deadline = time.monotonic() + MAX_SECONDS
@@ -301,7 +293,7 @@ class FileAgent:
             self.pending = thread
             return Reply('', state['__interrupt__'][0].value['files'])
         self._forget(thread)
-        return self._finish(text_of(state['messages'][-1]) or LIMIT_TEXT[self.language])
+        return self._finish(text_of(state['messages'][-1]) or LIMIT_TEXT)
 
     def _forget(self, thread):
         if self.mode == 'full':
@@ -338,7 +330,7 @@ class FileAgent:
             self.on_event(kind, name)
 
     def _watermark(self, file_id):
-        texts = WATERMARK_TEXT[self.language]
+        texts = WATERMARK_TEXT
         if not file_id:
             return texts['no_file']
         extension = Path(file_id).suffix

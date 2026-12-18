@@ -1,0 +1,4 @@
+setup,solved,tasks,percent,steps,llm_calls,total_calls,multi,seconds
+none,2,38,5.3,1.0,1.0,38,0,2.19
+simple,36,38,94.7,3.5,3.0,114,22,4.56
+full,37,38,97.4,3.53,4.0,152,22,6.15

@@ -119,13 +119,13 @@ def test_new_request_cancels_confirmation(ws):
 
 # --- new tools
 
-def test_search_finds_russian_word_forms_and_skips_broken_files(ws):
-    add(ws, 'договор.txt', 'Неустойка составляет 0,1% за каждый день просрочки.')
-    add(ws, 'заметки.txt', 'Купить хлеб и молоко.')
+def test_search_finds_english_word_forms_and_skips_broken_files(ws):
+    add(ws, 'contract.txt', 'Penalties for late deliveries are 0.1% per day.')
+    add(ws, 'notes.txt', 'Buy bread and milk.')
     broken = add(ws, 'broken.pdf', 'not a pdf')
-    found = tool(ws, 'search_documents', query='размер неустойки за просрочку')['result']
-    assert found['passages'][0]['name'] == 'договор.txt' and found['unreadable_files'] == ['broken.pdf']
-    assert 'notice' in tool(ws, 'search_documents', query='квантовая физика')['result']
+    found = tool(ws, 'search_documents', query='penalty for late delivery')['result']
+    assert found['passages'][0]['name'] == 'contract.txt' and found['unreadable_files'] == ['broken.pdf']
+    assert 'notice' in tool(ws, 'search_documents', query='quantum physics')['result']
     assert 'damaged' in tool(ws, 'read_document', file_id=broken)['error']
 
 
@@ -170,8 +170,8 @@ def test_calculate_rejects_code(ws, expression):
 
 
 def test_create_document_uses_safe_name(ws):
-    result = tool(ws, 'create_document', text='# Итог\n- один', name='../../итог')['result']
-    assert result['name'] == 'итог.docx' and ws.get(result['file_id']).parent == ws.root
+    result = tool(ws, 'create_document', text='# Summary\n- one', name='../../summary')['result']
+    assert result['name'] == 'summary.docx' and ws.get(result['file_id']).parent == ws.root
 
 
 # --- storage without PostgreSQL
@@ -308,38 +308,38 @@ def test_missing_database_gives_a_short_hint(monkeypatch):
 
 # --- English only (the default of the bot)
 
-def test_bot_answers_in_english_to_russian_requests(chat, monkeypatch):
-    import re
-    monkeypatch.setenv('BOT_LANGUAGE', '')
+def test_bot_uses_english_regardless_of_locale(chat, monkeypatch):
     prompts = []
 
     async def scenario():
-        await chat.send(file=('notes.txt', 'Solar panels.'), lang='ru')
+        await chat.send(file=('notes.txt', 'Solar panels.'), lang='de')
         chat.script(say('Short.'), say('PASS'))
         original = DemoModel._generate
         monkeypatch.setattr(DemoModel, '_generate', lambda self, messages, *a, **k: (
             prompts.append(messages[0].content), original(self, messages, *a, **k))[1])
-        await chat.send(text='сделай краткое содержание', lang='ru')
-        await chat.send(text='удали водяной знак', lang='ru')
-        await chat.send(text='очисти бд', lang='ru')
-        await chat.send(text='удали водяной знак', lang='ru')
+        await chat.send(text='Summarize this document', lang='de')
+        await chat.send(text='Remove the watermark', lang='de')
+        await chat.send(text='Clear my database', lang='de')
+        await chat.send(text='Remove the watermark', lang='de')
     asyncio.run(scenario())
     assert 'Always answer in English' in prompts[0]
-    assert not [text for text, _ in chat.replies if re.search('[а-яё]', text, re.I)]
+    assert 'Send a photo or video' in chat.replies[-1][0]
     assert 'Files deleted: 1' in chat.replies[-3][0]
 
 
-def test_evaluation_agent_follows_the_language_of_the_request(ws):
-    agent = agent_for(ws, say('Привет'))
-    agent.invoke('Привет')
-    assert not agent.english_only and agent.language == 'ru'
+@pytest.mark.parametrize('mode', ['none', 'simple', 'full'])
+def test_evaluation_uses_english_in_every_mode(ws, mode, monkeypatch):
+    prompts = []
+    original = DemoModel._generate
 
+    def capture(self, messages, *args, **kwargs):
+        prompts.append(messages[0].content)
+        return original(self, messages, *args, **kwargs)
 
-def test_wrong_language_setting_is_rejected(monkeypatch):
-    from fileai.texts import bot_language
-    monkeypatch.setenv('BOT_LANGUAGE', 'klingon')
-    with pytest.raises(ValueError, match='BOT_LANGUAGE'):
-        bot_language()
+    monkeypatch.setattr(DemoModel, '_generate', capture)
+    agent = FileAgent(ws, DemoModel(responses=[say('Hello')]), mode)
+    agent.invoke('Hello')
+    assert 'Always answer in English' in prompts[0]
 
 
 def test_stranger_learns_the_reason_once(tmp_path, monkeypatch, capsys):
@@ -354,15 +354,17 @@ def test_stranger_learns_the_reason_once(tmp_path, monkeypatch, capsys):
     message.reply_text.assert_not_called()
     asyncio.run(app.handlers[0][0].callback(update, None))
     assert '77' in message.reply_text.await_args.args[0] and '42' not in message.reply_text.await_args.args[0]
-    assert capsys.readouterr().out.count('Telegram ID 77') == 2
+    assert 'This bot is private.' in message.reply_text.await_args.args[0]
+    message.reply_text.assert_awaited_once()
+    assert 'Telegram ID 77' not in capsys.readouterr().out
     assert not (tmp_path / 'storage').exists()
 
 
-def test_second_copy_of_the_bot_is_explained(monkeypatch, capsys):
+def test_second_copy_of_the_bot_is_explained(monkeypatch, caplog):
     import fileai.bot as bot
     from telegram.error import Conflict
     monkeypatch.setattr(bot, 'make_llm', lambda settings: DemoModel(responses=[]))
     app = bot.build_app(SimpleNamespace(token='123:test', user_id=42, tracing=False, storage='local'))
     handler = next(iter(app.error_handlers))
     asyncio.run(handler(None, SimpleNamespace(error=Conflict('terminated by other getUpdates request'))))
-    assert 'Another copy' in capsys.readouterr().out
+    assert 'Another copy' in caplog.text
