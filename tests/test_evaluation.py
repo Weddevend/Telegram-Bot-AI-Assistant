@@ -171,3 +171,9 @@ def test_busy_model_is_retried_slowly(monkeypatch, failures):
         with pytest.raises(RateLimitError):
             llm._generate([])
         assert pauses == [20, 60] and len(attempts) == 3
+
+
+def test_pdf_ligatures_are_split(corpus):
+    from fileai.documents import read_pages
+    text = read_pages(next(f for f in corpus if f.name == 'contract_alfa.pdf'))[0]
+    assert 'offset and office paper' in text

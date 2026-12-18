@@ -27,7 +27,9 @@ def read_pages(path: Path) -> list[str]:
         with doc:
             if doc.is_encrypted or len(doc) > 300:
                 raise ToolError('The PDF is encrypted or longer than 300 pages.')
-            pages = [page.get_text() for page in doc]
+            # Split ligatures: otherwise "office" is stored with one ffi character and is never found.
+            flags = pymupdf.TEXTFLAGS_TEXT & ~pymupdf.TEXT_PRESERVE_LIGATURES
+            pages = [page.get_text(flags=flags) for page in doc]
     elif path.suffix == '.docx':
         pages = ['\n'.join(_docx_lines(path))]
     elif path.suffix in READABLE:
